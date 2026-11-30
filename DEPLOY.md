@@ -128,9 +128,23 @@ It fails (exit 1) on an unsupported `formatVersion`, a payload/table checksum mi
 ### Fleet mode (selling to other shops)
 The repo productizes cleanly — see `scripts/`:
 
-- `scripts/provision-shop.mjs` — creates an isolated shop: fresh Neon database (or `--database-url`), own `AUTH_SECRET`/`CRON_SECRET`, own Vercel project (`imac-pos-<slug>`), build-time `VITE_APP_NAME` brand, blank catalog unless `--seed-catalog`. Records the shop + secrets in `fleet/registry.json` (git-ignored).- `scripts/init-db.mjs` — boot a shop's database against the app's idempotent migrations/`ensureDefaultSettings`.
+- `scripts/provision-shop.mjs` — creates an isolated shop: fresh Neon database (or `--database-url`), own `AUTH_SECRET`/`CRON_SECRET`, own Vercel project (`imac-pos-<slug>`), build-time `VITE_APP_NAME` brand, blank catalog unless `--seed-catalog`. Records the shop + secrets in `fleet/registry.json` (git-ignored).
+- `scripts/init-db.mjs` — boot a shop's database against the app's idempotent migrations/`ensureDefaultSettings`.
 - `scripts/pull-backups.mjs` — weekly off-site pull of every shop's full snapshot via `GET /api/cron/export` (guarded by that shop's `CRON_SECRET`; no till PIN needed). Every payload is verified (format version, shop identity, per-table row counts and checksums, no leaked credentials) before it is written; a shop that fails verification is reported and the script exits nonzero.
+- `scripts/check-backup-freshness.mjs` — fails unless every expected shop has an off-site copy newer than `--max-age-days` (default 8) that still passes the restore-drill verification. Run it after the pull; it exits nonzero on missing, stale or unverifiable copies.
 - `scripts/restore-drill.mjs` — verify a backup file (or a live pull / restore preflight) and print a machine-readable report; nonzero exit on any mismatch. See the restore drill section above.
+
+### Automated off-site backups (GitHub Actions)
+`.github/workflows/backup.yml` runs every Monday at 02:00 UTC (and on demand): it restores `fleet/registry.json` from the `FLEET_REGISTRY_JSON` repo secret, pulls and verifies every shop's snapshot, then runs the freshness gate. The backups and the JSON freshness report are kept as a workflow artifact for 90 days **even when the job fails**, and the registry is deleted from the runner at the end.
+
+One-time setup:
+
+1. Locally, create the fleet entries with `scripts/provision-shop.mjs`.
+2. In GitHub → Settings → Secrets and variables → Actions, add `FLEET_REGISTRY_JSON` containing the full contents of your local `fleet/registry.json` (it holds each shop's `CRON_SECRET`; treat it as a password).
+3. Optionally add a repository variable `BACKUP_MAX_AGE_DAYS` (defaults to `8`).
+4. Trigger the workflow once with **Run workflow** and read the artifact's `freshness-report.json`.
+
+The admin console's Shop console now shows a red **Backup is stale** banner (no snapshot ever, or older than 36 hours), so a shop with a broken backup schedule is visible during support rather than discovered during a restore.
 
 ### Billing subscriptions (Mobile Money / manual)
 There is no card gateway: a shop pays by transfer, and a human confirms the money before anything activates. The flow is claim → approve:

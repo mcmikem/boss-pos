@@ -376,6 +376,8 @@ interface ShopOverview {
   negativeStock: number;
   staff: number;
   lastBackupAt: string | null;
+  backupAgeHours?: number | null;
+  backupStale?: boolean;
   recentActivity: { id: string; at: string; action: string; detail: string }[];
 }
 
@@ -534,6 +536,18 @@ function ShopConsole({ token }: { token: string }) {
             {tenant.status === 'active'
               ? 'Suspending locks every till immediately — the shop cannot unlock until reactivated.'
               : 'This shop is suspended — tills cannot unlock. Activate to reopen.'}
+          </p>
+        </div>
+      )}
+
+      {overview && overview.backupStale && (
+        <div role="status" className="bg-amber-950/30 border border-amber-800/40 rounded-2xl p-3">
+          <p className="text-[11px] font-black text-amber-300 uppercase tracking-wider">Backup is stale</p>
+          <p className="text-[11px] text-amber-200/80 font-bold mt-0.5">
+            {overview.lastBackupAt
+              ? `Server snapshot is ${overview.backupAgeHours}h old (${new Date(overview.lastBackupAt).toLocaleString()}).`
+              : 'No server snapshot has ever been taken for this shop.'}
+            {' '}Take one from the shop's Settings → Data → “Back up to server now”, and check the weekly off-site job.
           </p>
         </div>
       )}

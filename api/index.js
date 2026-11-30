@@ -7747,6 +7747,12 @@ app.get('/api/admin/shop/overview', requireSuperAdmin, asHandler(async (req, res
   const staff = await sql`SELECT COUNT(*)::int AS n FROM staff`;
   const bkp = await sql`SELECT created_at FROM backups ORDER BY created_at DESC LIMIT 1`;
   const recentAudit = await sql`SELECT id, at, action, detail FROM audit_log ORDER BY at DESC LIMIT 10`;
+  // A snapshot that never ran (or stopped running) is the difference between a
+  // recoverable shop and a lost one. Surface the age in the same overview the
+  // operator opens for triage, so "no backup" cannot look like "healthy".
+  const lastBackupAt = bkp[0]?.created_at || null;
+  const backupAgeHours = lastBackupAt ? Math.max(0, Math.round((Date.now() - new Date(lastBackupAt).getTime()) / 3_600_000)) : null;
+  const backupStale = backupAgeHours === null || !Number.isFinite(backupAgeHours) || backupAgeHours > 36;
   res.json({
     day: today,
     salesToday: Number(sales[0]?.n || 0),
@@ -7758,7 +7764,9 @@ app.get('/api/admin/shop/overview', requireSuperAdmin, asHandler(async (req, res
     lowStock: Number(low[0]?.n || 0),
     negativeStock: Number(neg[0]?.n || 0),
     staff: Number(staff[0]?.n || 0),
-    lastBackupAt: bkp[0]?.created_at || null,
+    lastBackupAt,
+    backupAgeHours,
+    backupStale,
     recentActivity: recentAudit,
   });
 }));

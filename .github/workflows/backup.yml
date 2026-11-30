@@ -1,0 +1,61 @@
+name: Off-site backups
+
+# Weekly off-site snapshot of every shop, verified before it is kept, and kept
+# even when the check fails so the next restore drill has something to inspect.
+#
+# Setup (repo Settings -> Secrets and variables -> Actions):
+#   FLEET_REGISTRY_JSON   the contents of your local fleet/registry.json
+#                         (git-ignored, contains each shop's URL + CRON_SECRET)
+#   BACKUP_MAX_AGE_DAYS   optional, defaults to 8
+#
+# A stale or unverifiable backup fails the job, so the schedule going green is
+# the operator's proof that every shop has a recent, restorable copy.
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+jobs:
+  pull-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Restore fleet registry
+        env:
+          FLEET_REGISTRY_JSON: ${{ secrets.FLEET_REGISTRY_JSON }}
+        run: |
+          if [ -z "$FLEET_REGISTRY_JSON" ]; then
+            echo "FLEET_REGISTRY_JSON is not set — cannot reach any shop." >&2
+            exit 1
+          fi
+          mkdir -p fleet
+          printf '%s' "$FLEET_REGISTRY_JSON" > fleet/registry.json
+          chmod 600 fleet/registry.json
+
+      - name: Pull every shop's snapshot (verified before writing)
+        run: node scripts/pull-backups.mjs
+
+      - name: Check freshness and restore-drill verification
+        env:
+          MAX_AGE_DAYS: ${{ vars.BACKUP_MAX_AGE_DAYS || '8' }}
+        run: |
+          node scripts/check-backup-freshness.mjs --max-age-days "$MAX_AGE_DAYS" --json > fleet/backups/freshness-report.json
+          cat fleet/backups/freshness-report.json
+
+      - name: Keep backups + report as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offsite-backups-${{ github.run_id }}
+          path: fleet/backups/
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Remove registry with secrets
+        if: always()
+        run: rm -f fleet/registry.json
