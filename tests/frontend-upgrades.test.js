@@ -2214,3 +2214,18 @@ test('a write that answers success:false is not announced as saved', () => {
   assert.match(api, /body && typeof body === 'object' && body\.success === false/);
   assert.match(api, /stashSyncReview\('refused', entry\)/);
 });
+
+test('the Cloudflare deploy stamps /api/version so the update banner can fire there', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const deploy = read('scripts/deploy-cf.mjs');
+  const server = read('api/index.js');
+  // On Vercel/Render the platform env supplies the commit; Cloudflare supplies
+  // nothing, so /api/version answered "dev" and the banner's comparison
+  // (which ignores "dev" on either side) could never trigger on the Worker.
+  assert.equal(pkg.scripts.deploy, 'node scripts/deploy-cf.mjs');
+  assert.match(deploy, /--define.*process\.env\.VERCEL_GIT_COMMIT_SHA/);
+  assert.match(deploy, /git', \['rev-parse', 'HEAD'\]/);
+  // The endpoint keeps reading the same env chain the define substitutes.
+  assert.match(server, /app\.get\('\/api\/version'/);
+  assert.match(server, /VERCEL_GIT_COMMIT_SHA \|\| process\.env\.RENDER_GIT_COMMIT/);
+});

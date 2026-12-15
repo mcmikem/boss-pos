@@ -21,7 +21,7 @@
     "verify:deployed": "node scripts/verify-deployed-fixes.mjs",
     "sql": "node scripts/check-sql-interpolations.mjs api/index.js api/authz.js api/businessRules.js api/creditLimits.js api/efris.js api/operationsBusiness.js api/operationsRules.js api/procurementRules.js api/reportRange.js server.js",
     "csp": "node scripts/check-csp.mjs",
-    "deploy": "npx wrangler deploy",
+    "deploy": "node scripts/deploy-cf.mjs",
     "dev:worker": "npx wrangler dev",
     "preview:worker": "npx wrangler dev --remote"
   },
