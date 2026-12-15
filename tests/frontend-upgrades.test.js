@@ -2228,4 +2228,11 @@ test('the Cloudflare deploy stamps /api/version so the update banner can fire th
   // The endpoint keeps reading the same env chain the define substitutes.
   assert.match(server, /app\.get\('\/api\/version'/);
   assert.match(server, /VERCEL_GIT_COMMIT_SHA \|\| process\.env\.RENDER_GIT_COMMIT/);
+  // A git-connected Cloudflare build deploys with a plain wrangler deploy
+  // (no --define) and overwrote a stamped manual deploy within a minute.
+  // The build therefore regenerates api/buildInfo.js, which every wrangler
+  // bundle embeds however it was invoked.
+  assert.match(pkg.scripts.build, /node scripts\/write-build-info\.mjs && vite build/);
+  assert.match(server, /from '\.\/buildInfo\.js'/);
+  assert.match(server, /GENERATED_BUILD_COMMIT !== 'dev' \? GENERATED_BUILD_COMMIT/);
 });

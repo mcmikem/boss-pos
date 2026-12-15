@@ -3,6 +3,7 @@ import { neon } from '@neondatabase/serverless';
 // The package's conditional export selects Node WASM under Vercel and the
 // Workerd WASM build under Cloudflare Workers.
 import { PhotonImage, SamplingFilter, crop, resize } from '@cf-wasm/photon';
+import { BUILD_COMMIT as GENERATED_BUILD_COMMIT } from './buildInfo.js';
 import { createHmac, createHash, pbkdf2Sync, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { defaultEfrisConfig, sanitizeEfrisConfig, buildInvoicePayload, simulateSandbox, sendToProvider, saleVatTotal } from './efris.js';
 import { creditLimitDecision, normalizeCreditKey, summarizeCreditBalances } from './creditLimits.js';
@@ -69,7 +70,7 @@ function asHandler(fn) {
 }
 
 const STARTED_AT = new Date().toISOString();
-const BUILD_COMMIT = process.env.VERCEL_GIT_COMMIT_SHA || process.env.RENDER_GIT_COMMIT || 'dev';
+const BUILD_COMMIT = process.env.VERCEL_GIT_COMMIT_SHA || process.env.RENDER_GIT_COMMIT || (GENERATED_BUILD_COMMIT && GENERATED_BUILD_COMMIT !== 'dev' ? GENERATED_BUILD_COMMIT : 'dev');
 const BUILD_ID = BUILD_COMMIT === 'dev' ? 'dev' : String(BUILD_COMMIT).slice(0, 7);
 
 const TRANSIENT_ERROR_RE = /timeout|ConnectTimeout|fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|terminated/i;
@@ -1665,7 +1666,7 @@ app.post('/api/auth/verify', asHandler(async (req, res) => {
 // bundled __BUILD_COMMIT__ to tell "server has something newer" apart from a
 // stale service-worker cache. No auth, no financial data.
 app.get('/api/version', asHandler(async (req, res) => {
-  const full = process.env.VERCEL_GIT_COMMIT_SHA || process.env.RENDER_GIT_COMMIT || 'dev';
+  const full = BUILD_COMMIT;
   res.json({
     commit: full,
     short: full === 'dev' ? 'dev' : String(full).slice(0, 7),
