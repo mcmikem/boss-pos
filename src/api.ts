@@ -1,5 +1,6 @@
-import { Product, Supplier, SupplierPrice, StaffMember, Sale, Expense, ExpenseItem, StoreSettings, CreditPayment, TailoringOrder, DesignOrder, Booking, RepairJob, CashTransfer, CreditEat, ProductionRegister, WastageLog, MomoTransfer, Quote, type CloseSummary, type ProductionPlanRecord } from './types';
-export type { CloseSummary, ProductionPlanRecord };
+import { Product, Supplier, SupplierPrice, StaffMember, Sale, Expense, ExpenseItem, StoreSettings, CreditPayment, TailoringOrder, DesignOrder, Booking, RepairJob, CashTransfer, CreditEat, ProductionRegister, WastageLog, MomoTransfer, Quote, type CloseSummary, type CloseDayRollup, type CloseDayResponse, type ProductionPlanRecord } from './types';
+export type { CloseSummary, CloseDayRollup, CloseDayResponse, ProductionPlanRecord };
+import type { CloseCashInput, CloseMathResult } from './utils/closeMath';
 
 export const productionPlanApi = {
   get: (date: string, category?: string, branch?: string) => {
@@ -1710,19 +1711,41 @@ export const closeSessionApi = {
   reopen: (id: string, reason: string) => api<unknown>(`/api/close-sessions/${id}/reopen`, { method: 'POST', body: JSON.stringify({ reason }) }),
 };
 
+export interface CloseSummarySendResult extends CloseSummary {
+  duplicate?: boolean;
+  duplicateReason?: string;
+  math?: CloseMathResult | null;
+  rollup?: CloseDayRollup | null;
+}
+
 export const closeSummaryApi = {
+  // Scoped sends (scope:'area' + cashInputs) are recomputed and gated by the
+  // server; the till's headline/body/totals are ignored for authority. Legacy
+  // sends (no scope) keep the old contract for older builds.
   send: (body: {
     businessDate: string;
+    scope?: 'area' | 'shop';
+    area?: string;
     branch?: string;
     channel?: 'in_app' | 'whatsapp';
     recipientRole?: 'owner' | 'manager';
     recipientId?: string;
     recipientName?: string;
-    headline: string;
-    body: string;
+    headline?: string;
+    body?: string;
     totals?: Record<string, number>;
+    cashInputs?: CloseCashInput;
+    countedCash?: number | null;
+    notCountedReason?: string | null;
+    notCountedNote?: string;
+    notCounted?: { reason?: string | null; note?: string };
+    closedByName?: string;
+    openedByName?: string;
+    context?: { creditGivenOut?: number; creditCollectedBack?: number; awaitingHandover?: number };
     clientWriteId?: string;
-  }) => api<CloseSummary & { duplicate?: boolean }>('/api/close-summaries', { method: 'POST', body: JSON.stringify(body) }),
+  }) => api<CloseSummarySendResult>('/api/close-summaries', { method: 'POST', body: JSON.stringify(body) }),
+  day: (businessDate: string) => api<CloseDayResponse>(`/api/close-summaries/day?businessDate=${encodeURIComponent(businessDate)}`, { fresh: true }),
+  reopen: (id: string, reason: string, clientWriteId?: string) => api<{ summary: CloseSummary; rollup: CloseDayRollup; duplicate?: boolean }>(`/api/close-summaries/${id}/reopen`, { method: 'POST', body: JSON.stringify(withWriteId({ reason, ...(clientWriteId ? { clientWriteId } : {}) })) }),
   inbox: (scope: 'recipient' | 'all' = 'recipient') => api<{ scope: string; count: number; rows: CloseSummary[] }>(`/api/close-summaries?scope=${scope}`, { fresh: true }),
   markRead: (id: string) => api<CloseSummary & { duplicate?: boolean }>(`/api/close-summaries/${id}/read`, { method: 'POST', body: '{}' }),
   markShared: (id: string, via = 'whatsapp') => api<CloseSummary>(`/api/close-summaries/${id}/shared`, { method: 'POST', body: JSON.stringify({ via }) }),

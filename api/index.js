@@ -12,6 +12,7 @@ import { aggregateSaleLines, saleTotals, validatePayment, validateProductIdentit
 import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, validateCloseSession, validateHandover, validateExpense, validateCreditCollection, validateProductionPlan, validateSaleChangeRequest, planLineCost, parseProductRecipe, quantity, businessDate, recipeCostOnlyUpdate, isTillOwnedSettingsPayload, nearMissCategory } from './operationsRules.js';
 import { calculateCloseTotals, normalizeExpenseCategories, categoryRenameViolation, normalizePaymentMethod, validateSettlementTransition, validateExpenseTransition, validateReference, scopeValues } from './operationsBusiness.js';
 import { PURCHASE_ORDER_STATUSES, RECEIVABLE_STATUSES, roundQuantity, expiryDateValue, normalizeOrderNumber, purchaseOrderTotals, receiptPlan, receiptSummary } from './procurementRules.js';
+import { computeAreaCloseMath, checkCloseGate, buildShopRollup, rollupAreaInputs, buildAreaSummaryRecord, buildCloseFingerprint, legacyCountedFromTotals } from './closeMath.js';
 
 const app = express();
 app.use((req, res, next) => {
@@ -608,6 +609,7 @@ async function initDB() {
     expected_totals: "TEXT DEFAULT '{}'", counted_totals: "TEXT DEFAULT '{}'", variance_totals: "TEXT DEFAULT '{}'", payment_breakdown: "TEXT DEFAULT '[]'",
     expected_total: 'DOUBLE PRECISION', counted_total: 'DOUBLE PRECISION', variance_total: 'DOUBLE PRECISION',
     variance: 'DOUBLE PRECISION', close_client_write_id: 'TEXT', reopened_at: 'TEXT', reopened_by: 'TEXT', reopened_by_name: "TEXT DEFAULT ''", reopen_client_write_id: 'TEXT', updated_at: 'TEXT',
+    not_counted_reason: "TEXT DEFAULT ''", not_counted_note: "TEXT DEFAULT ''",
   })) { try { await sql.query(`ALTER TABLE close_sessions ADD COLUMN IF NOT EXISTS "${name}" ${definition}`); } catch {} }
   try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_sessions_open ON close_sessions(branch, business_date) WHERE status = 'open'`; } catch {}
   try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_sessions_cwid ON close_sessions(client_write_id) WHERE client_write_id IS NOT NULL`; } catch {}
@@ -630,11 +632,30 @@ async function initDB() {
     headline TEXT DEFAULT '', body TEXT DEFAULT '', totals TEXT DEFAULT '{}',
     sent_by TEXT, sent_by_name TEXT DEFAULT '', delivered_at TEXT, read_at TEXT,
     shared_via TEXT DEFAULT '', client_write_id TEXT, metadata TEXT DEFAULT '{}',
+    scope TEXT DEFAULT 'area', area TEXT DEFAULT '', close_status TEXT DEFAULT 'counted', counted_cash DOUBLE PRECISION,
+    not_counted_reason TEXT DEFAULT '', not_counted_note TEXT DEFAULT '', manager_id TEXT, manager_name TEXT DEFAULT '', manager_at TEXT,
+    reopened_at TEXT, reopened_by TEXT, reopened_by_name TEXT DEFAULT '', reopen_reason TEXT DEFAULT '', reopen_client_write_id TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   )`;
+  for (const [name, definition] of Object.entries({
+    scope: "TEXT DEFAULT 'area'", area: "TEXT DEFAULT ''", close_status: "TEXT DEFAULT 'counted'", counted_cash: 'DOUBLE PRECISION',
+    not_counted_reason: "TEXT DEFAULT ''", not_counted_note: "TEXT DEFAULT ''", manager_id: 'TEXT', manager_name: "TEXT DEFAULT ''", manager_at: 'TEXT',
+    reopened_at: 'TEXT', reopened_by: 'TEXT', reopened_by_name: "TEXT DEFAULT ''", reopen_reason: "TEXT DEFAULT ''", reopen_client_write_id: 'TEXT',
+  })) { try { await sql.query(`ALTER TABLE close_summaries ADD COLUMN IF NOT EXISTS "${name}" ${definition}`); } catch {} }
+  // Legacy rows stored the area in `branch`. Backfill once so one-area-per-day
+  // identity and the derived rollup see old and new records the same way.
+  try { await sql`UPDATE close_summaries SET area = branch WHERE (area IS NULL OR area = '') AND branch IS NOT NULL AND branch <> '' AND COALESCE(scope, 'area') <> 'shop'`; } catch {}
   try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_cwid ON close_summaries(client_write_id) WHERE client_write_id IS NOT NULL`; } catch {}
-  try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_day ON close_summaries(business_date, recipient_role, channel) WHERE delivery_status <> 'voided'`; } catch {}
+  // The old key (date, role, channel) allowed only ONE area per day: closing a
+  // second department was answered "duplicate" with the first area's record.
+  // Area is part of the identity now; a reopened area drops out so it can close
+  // again, and the legacy record stays as the audit trail.
+  try { await sql`DROP INDEX IF EXISTS idx_close_summaries_day`; } catch {}
+  try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_area_day ON close_summaries(business_date, area, recipient_role, channel) WHERE delivery_status <> 'voided' AND COALESCE(close_status, 'counted') <> 'reopened' AND COALESCE(scope, 'area') <> 'shop'`; } catch {}
+  try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_shop_day ON close_summaries(business_date, recipient_role, channel) WHERE delivery_status <> 'voided' AND scope = 'shop'`; } catch {}
+  try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_reopen_cwid ON close_summaries(reopen_client_write_id) WHERE reopen_client_write_id IS NOT NULL`; } catch {}
   try { await sql`CREATE INDEX IF NOT EXISTS idx_close_summaries_recipient ON close_summaries(recipient_id, delivery_status, created_at DESC)`; } catch {}
+  try { await sql`CREATE INDEX IF NOT EXISTS idx_close_summaries_area ON close_summaries(business_date, area)`; } catch {}
   await sql`CREATE TABLE IF NOT EXISTS shift_handovers (
     id TEXT PRIMARY KEY, from_staff_id TEXT, from_staff_name TEXT DEFAULT '', to_staff_id TEXT NOT NULL, to_staff_name TEXT DEFAULT '',
     branch TEXT DEFAULT '', opening_cash DOUBLE PRECISION NOT NULL DEFAULT 0, closing_cash DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -2857,6 +2878,8 @@ function mapCloseSession(r) {
     clientWriteId: r.client_write_id || undefined,
     closeClientWriteId: r.close_client_write_id || undefined,
     reopenClientWriteId: r.reopen_client_write_id || undefined,
+    notCountedReason: r.not_counted_reason || '',
+    notCountedNote: r.not_counted_note || '',
     note: r.note || '',
     metadata: parseJson(r.metadata, {}),
     createdAt: r.created_at,
@@ -2951,7 +2974,18 @@ const closeSessionCloseHandler = asHandler(async (req, res) => {
   const session = sessions[0];
   const validated = validateCloseSession({ ...body, businessDate: session.business_date, branch: body.branch === undefined ? session.branch : body.branch, openingCash: session.opening_cash });
   if (validated.error) return res.status(400).json({ error: validated.error, code: validated.code });
+  // Closing is only valid with a physical count or an explicit, manager-approved
+  // not-counted reason. The old route accepted null and closed the books with
+  // no proof the drawer was ever looked at.
+  const rawReason = body.notCountedReason ?? body.not_counted_reason ?? null;
+  const notCountedReason = rawReason == null || rawReason === '' ? null : String(rawReason).trim().slice(0, 40);
+  const notCountedNote = text(body.notCountedNote ?? body.not_counted_note ?? '', 200).trim();
+  const gate = checkCloseGate({ countedCash: validated.countedCash, notCountedReason });
+  if (!gate.ok) return res.status(400).json({ error: gate.error, code: gate.code });
   const actor = await requestActor(req);
+  if (gate.state === 'not_counted' && !(await requestIsManager(req))) {
+    return res.status(403).json({ error: 'Manager approval required to close without a count', code: MANAGER_REQUIRED_CODE });
+  }
   const clientWriteId = String(body.clientWriteId || body.idempotencyKey || `${req.params.id}:close`).slice(0, 200);
   const prior = await sql`SELECT * FROM close_sessions WHERE close_client_write_id=${clientWriteId}`;
   if (prior.length) return res.json({ duplicate: true, session: mapCloseSession(prior[0]) });
@@ -2967,7 +3001,7 @@ const closeSessionCloseHandler = asHandler(async (req, res) => {
     WITH target AS (
       SELECT * FROM close_sessions WHERE id=${req.params.id} FOR UPDATE
     ), updated AS (
-      UPDATE close_sessions s SET status='closed', expected_cash=${totals.expectedCash}, counted_cash=${validated.countedCash}, expected_total=${totals.expectedTotal}, counted_total=${totals.countedTotal}, variance_total=${totals.totalVariance}, difference=${totals.difference}, variance=${totals.variance}, expected_totals=${expectedTotals}, counted_totals=${countedTotals}, variance_totals=${varianceTotals}, payment_breakdown=${paymentBreakdown}, closed_at=${at}, closed_by=${actor.id}, closed_by_name=${actor.name}, close_client_write_id=${clientWriteId}, note=${validated.note}, updated_at=${at}, metadata=${structuredMetadata({ requestId: req.id, actor, branch: session.branch, closeClientWriteId: clientWriteId })}
+      UPDATE close_sessions s SET status='closed', expected_cash=${totals.expectedCash}, counted_cash=${gate.state === 'counted' ? validated.countedCash : null}, expected_total=${totals.expectedTotal}, counted_total=${totals.countedTotal}, variance_total=${totals.totalVariance}, difference=${totals.difference}, variance=${totals.variance}, expected_totals=${expectedTotals}, counted_totals=${countedTotals}, variance_totals=${varianceTotals}, payment_breakdown=${paymentBreakdown}, closed_at=${at}, closed_by=${actor.id}, closed_by_name=${actor.name}, close_client_write_id=${clientWriteId}, not_counted_reason=${gate.state === 'not_counted' ? notCountedReason : ''}, not_counted_note=${gate.state === 'not_counted' ? notCountedNote : ''}, note=${validated.note}, updated_at=${at}, metadata=${structuredMetadata({ requestId: req.id, actor, branch: session.branch, closeClientWriteId: clientWriteId, notCountedReason: gate.state === 'not_counted' ? notCountedReason : undefined })}
       FROM target t WHERE s.id=t.id AND s.status='open' RETURNING s.*
     ), event AS (
       INSERT INTO close_session_events (id,close_session_id,event_type,idempotency_key,actor_id,actor_name,actor_role,reason,totals,created_at)
@@ -5288,8 +5322,19 @@ app.get('/api/money-handover/summary', requireManager, asHandler(async (req, res
 }));
 
 function mapCloseSummary(r) {
+  const scope = r.scope || 'area';
   return {
     id: r.id, businessDate: r.business_date, branch: r.branch || '',
+    scope,
+    area: r.area != null && r.area !== '' ? r.area : (scope === 'shop' ? '' : (r.branch || '')),
+    status: r.close_status || 'counted',
+    countedCash: r.counted_cash == null ? null : Number(r.counted_cash),
+    notCountedReason: r.not_counted_reason || '',
+    notCountedNote: r.not_counted_note || '',
+    managerId: r.manager_id || undefined, managerName: r.manager_name || '', managerAt: r.manager_at || undefined,
+    reopenedAt: r.reopened_at || undefined, reopenedBy: r.reopened_by || undefined,
+    reopenedByName: r.reopened_by_name || '', reopenReason: r.reopen_reason || '',
+    clientWriteId: r.client_write_id || undefined,
     recipientId: r.recipient_id || undefined, recipientName: r.recipient_name || '', recipientRole: r.recipient_role || 'owner',
     channel: r.channel || 'in_app', deliveryStatus: r.delivery_status || 'pending',
     headline: r.headline || '', body: r.body || '', totals: parseJson(r.totals, {}),
@@ -5300,9 +5345,291 @@ function mapCloseSummary(r) {
   };
 }
 
+// The shop's areas come from the same sources the till's Close Day tabs use
+// (product categories, credit book, production register) — never from the
+// client that happens to be closing.
+async function configuredCloseAreas() {
+  try {
+    const [productRows, creditRows, productionRows] = await Promise.all([
+      sql`SELECT DISTINCT category FROM products WHERE deleted = false AND COALESCE(category, '') <> ''`,
+      sql`SELECT DISTINCT category FROM credit_eats WHERE COALESCE(category, '') <> ''`,
+      sql`SELECT DISTINCT category FROM production_register WHERE COALESCE(category, '') <> ''`,
+    ]);
+    const names = new Set();
+    for (const rows of [productRows, creditRows, productionRows]) {
+      for (const row of rows) names.add(String(row.category || '').trim());
+    }
+    names.delete('');
+    return names.size ? Array.from(names).sort() : ['Eatery'];
+  } catch {
+    return [];
+  }
+}
+
+function legacyTotalsValue(totals) {
+  if (totals && typeof totals === 'object') return totals;
+  if (typeof totals === 'string' && totals) {
+    try { return JSON.parse(totals); } catch { return {}; }
+  }
+  return {};
+}
+
+function rollupSnapshot(day, rows, rollup) {
+  return {
+    businessDate: day,
+    totalCount: rollup.totalCount,
+    closedCount: rollup.closedCount,
+    openAreas: rollup.openAreas,
+    status: rollup.status,
+    expectedInDrawer: rollup.expectedInDrawer,
+    assigned: rollup.assigned,
+    unassigned: rollup.unassigned,
+    countedCash: rollup.countedCash,
+    variance: rollup.variance,
+    allCounted: rollup.allCounted,
+    areaRecordIds: rows.map((row) => row.id),
+  };
+}
+
+// The shop rollup is a DERIVED read of the active area records for the day:
+// no second write, no client-supplied rollup to trust or lose.
+async function closeRollupForDay(day) {
+  const [configuredAreas, rows] = await Promise.all([
+    configuredCloseAreas(),
+    sql`SELECT * FROM close_summaries WHERE business_date=${day} AND delivery_status <> 'voided' AND COALESCE(close_status, 'counted') <> 'reopened' AND COALESCE(scope, 'area') <> 'shop' ORDER BY created_at ASC`,
+  ]);
+  const inputs = rollupAreaInputs(configuredAreas, rows);
+  const rollup = buildShopRollup(inputs);
+  return { configuredAreas, rows, rollup, snapshot: rollupSnapshot(day, rows, rollup) };
+}
+
+function currency(v) {
+  return Math.round(Number(v) || 0).toLocaleString();
+}
+
+function areaLabel(row) {
+  return String(row.area || row.branch || '').trim();
+}
+
+function closedRowFingerprint(row) {
+  const totals = legacyTotalsValue(row.totals);
+  return buildCloseFingerprint({
+    area: areaLabel(row),
+    businessDate: row.business_date || '',
+    countedCash: row.counted_cash == null ? null : Number(row.counted_cash),
+    notCountedReason: row.not_counted_reason || null,
+    notCountedNote: row.not_counted_note || '',
+    expectedInDrawer: totals.expectedInDrawer,
+    assigned: totals.assigned,
+    unassigned: totals.unassigned,
+    variance: totals.variance,
+  });
+}
+
+// One shop-level owner summary when the last area becomes terminal. Created by
+// the server from the derived rollup; never queued by a client.
+async function ensureShopCloseSummary(day, areaRows, rollup) {
+  if (rollup.status !== 'closed' || !areaRows.length) return null;
+  const existing = await sql`SELECT * FROM close_summaries WHERE business_date=${day} AND scope='shop' AND delivery_status <> 'voided' LIMIT 1`;
+  if (existing.length) return existing[0];
+  let shopName = '';
+  try { shopName = String((await readSettingValue('shopName')) || '').trim().slice(0, 80); } catch {}
+  shopName = shopName || 'My Shop';
+  const totals = { tookToday: 0, cashSales: 0, phoneSales: 0, openingFloat: 0, drawerExpenses: 0, expectedInDrawer: rollup.expectedInDrawer, assigned: rollup.assigned, unassigned: rollup.unassigned, counted: rollup.allCounted ? rollup.countedCash : 0, variance: rollup.allCounted ? rollup.variance : 0 };
+  for (const row of areaRows) {
+    const t = legacyTotalsValue(row.totals);
+    totals.tookToday += Math.round(Number(t.tookToday) || 0);
+    totals.cashSales += Math.round(Number(t.cashSales) || 0);
+    totals.phoneSales += Math.round(Number(t.phoneSales) || 0);
+    totals.openingFloat += Math.round(Number(t.openingFloat) || 0);
+    totals.drawerExpenses += Math.round(Number(t.drawerExpenses) || 0);
+  }
+  const countLine = rollup.allCounted
+    ? `Counted: ${currency(rollup.countedCash)} · Difference: ${rollup.variance === 0 ? '✓ 0' : `${rollup.variance > 0 ? '+' : '−'}${currency(Math.abs(rollup.variance))}`}`
+    : 'Counted: not fully counted — some areas closed without a count';
+  const headline = `Close ${day} — ${shopName}: ${rollup.closedCount} of ${rollup.totalCount} areas closed`;
+  const lines = [
+    `${shopName} · all areas closed · ${day}`,
+    `Took today: ${currency(totals.tookToday)} (cash ${currency(totals.cashSales)} · phone ${currency(totals.phoneSales)})`,
+    `Expected in drawer: ${currency(rollup.expectedInDrawer)}`,
+    `Assigned: ${currency(rollup.assigned)} · Not yet assigned: ${rollup.unassigned > 0.5 ? currency(rollup.unassigned) : 'none'}`,
+    countLine,
+    `Areas closed: ${areaRows.map(areaLabel).filter(Boolean).join(', ') || 'all'}`,
+  ];
+  const id = `cs-shop-${randomUUID()}`;
+  const at = new Date().toISOString();
+  const inserted = await sql`INSERT INTO close_summaries (id,business_date,branch,area,scope,recipient_role,channel,delivery_status,close_status,headline,body,totals,sent_by,sent_by_name,delivered_at,metadata,created_at,updated_at)
+    VALUES (${id},${day},'','','shop','owner','in_app','pending','counted',${headline},${lines.join('\n')},${structuredMetadata(totals) || '{}'},'system','',${at},${structuredMetadata({ requestId: 'rollup', source: 'derived-rollup', areaRecordIds: areaRows.map((row) => row.id) })},${at},${at})
+    ON CONFLICT DO NOTHING RETURNING *`;
+  if (inserted.length) return inserted[0];
+  const again = await sql`SELECT * FROM close_summaries WHERE business_date=${day} AND scope='shop' AND delivery_status <> 'voided' LIMIT 1`;
+  return again[0] || null;
+}
+
+async function createScopedCloseSummary(req, res, { body, day, actor, channel, recipientRole }) {
+  if (body.scope === 'shop') {
+    const snap = await closeRollupForDay(day);
+    if (snap.rollup.status !== 'closed') {
+      return res.status(409).json({
+        error: 'Every area must be closed before the shop rollup closes',
+        code: 'AREA_NOT_CLOSED',
+        openAreas: snap.rollup.openAreas,
+        rollup: snap.snapshot,
+      });
+    }
+    let shopSummary = null;
+    try { shopSummary = await ensureShopCloseSummary(day, snap.rows, snap.rollup); } catch {}
+    return res.json({
+      ...(shopSummary ? mapCloseSummary(shopSummary) : { id: `shop-${day}`, businessDate: day, branch: '', scope: 'shop', area: '', status: 'counted', recipientRole, channel, deliveryStatus: 'pending', headline: '', body: '', totals: {}, sentByName: '', sharedVia: '', createdAt: new Date().toISOString() }),
+      duplicate: true,
+      rollup: snap.snapshot,
+    });
+  }
+
+  const area = String(text(body.area ?? body.department ?? '', 80) || '').trim();
+  if (!area) return res.status(400).json({ error: 'Choose the area being closed', code: 'INVALID_AREA' });
+  const shopBranch = String(text(body.branch, 80) || '').trim();
+  const clientWriteId = String(body.clientWriteId || body.idempotencyKey || '').trim().slice(0, 200) || null;
+  const rawInputs = body.cashInputs && typeof body.cashInputs === 'object' ? body.cashInputs : {};
+  const cashInputs = {
+    openingCapital: rawInputs.openingCapital ?? rawInputs.openingFloat ?? 0,
+    collected: rawInputs.collected ?? 0,
+    phoneCollected: rawInputs.phoneCollected ?? rawInputs.phoneSales ?? 0,
+    drawerExpenses: rawInputs.drawerExpenses ?? 0,
+    floatOut: rawInputs.floatOut ?? 0,
+    cashOut: rawInputs.cashOut ?? 0,
+    ownerOut: rawInputs.ownerOut ?? 0,
+    managerOut: rawInputs.managerOut ?? 0,
+    bankOut: rawInputs.bankOut ?? 0,
+    closingCapital: rawInputs.closingCapital ?? 0,
+  };
+  const rawCounted = body.countedCash !== undefined ? body.countedCash : rawInputs.countedCash;
+  let countedCash = null;
+  if (rawCounted !== undefined && rawCounted !== null && rawCounted !== '') {
+    const parsedCount = Number(rawCounted);
+    if (!Number.isFinite(parsedCount) || parsedCount < 0) {
+      return res.status(400).json({ error: 'countedCash must be a non-negative number', code: 'INVALID_CLOSE_INPUT', field: 'countedCash' });
+    }
+    countedCash = Math.round(parsedCount);
+  }
+  const notCountedRaw = body.notCounted && typeof body.notCounted === 'object' ? body.notCounted : null;
+  const rawReason = body.notCountedReason ?? notCountedRaw?.reason ?? null;
+  const notCountedReason = rawReason == null || rawReason === '' ? null : String(rawReason).trim().slice(0, 40);
+  const notCountedNote = String(text(body.notCountedNote ?? notCountedRaw?.note ?? '', 200) || '').trim();
+  const gate = checkCloseGate({ countedCash, notCountedReason });
+  if (!gate.ok) return res.status(400).json({ error: gate.error, code: gate.code });
+  if (gate.state === 'not_counted') {
+    const manager = await requestIsManager(req);
+    if (!manager) return res.status(403).json({ error: 'Manager approval required to close an area without a count', code: MANAGER_REQUIRED_CODE });
+  }
+  // Client previews are ignored for authority: expected / assigned / unassigned
+  // / variance are recomputed here from the cash inputs.
+  const mathResult = computeAreaCloseMath({ ...cashInputs, countedCash: gate.state === 'counted' ? countedCash : null });
+  if (mathResult.ok !== true) return res.status(400).json({ error: mathResult.error, code: mathResult.code, field: mathResult.field });
+  const math = mathResult.value;
+  const fingerprint = buildCloseFingerprint({
+    area, businessDate: day,
+    countedCash: gate.state === 'counted' ? countedCash : null,
+    notCountedReason: gate.state === 'not_counted' ? notCountedReason : null,
+    notCountedNote: gate.state === 'not_counted' ? notCountedNote : '',
+    expectedInDrawer: math.expectedInDrawer, assigned: math.assigned, unassigned: math.unassigned, variance: math.variance,
+  });
+
+  // Same idempotency key: same assertion → the stored record; different
+  // assertion → 409, so a retry can never silently overwrite a close.
+  if (clientWriteId) {
+    const existing = await sql`SELECT * FROM close_summaries WHERE client_write_id=${clientWriteId}`;
+    if (existing.length) {
+      const row = existing[0];
+      const snapshot = await closeRollupForDay(day);
+      const meta = parseJson(row.metadata, {});
+      if (meta && meta.closeFingerprint && closedRowFingerprint(row) !== fingerprint) {
+        return res.status(409).json({
+          error: 'This close retry carries different numbers. Reopen the area and close again.',
+          code: 'IDEMPOTENCY_CONFLICT',
+          summary: mapCloseSummary(row),
+          rollup: snapshot.snapshot,
+        });
+      }
+      return res.json({ ...mapCloseSummary(row), duplicate: true, math, rollup: snapshot.snapshot });
+    }
+  }
+
+  // One active close per area per day. A different key for an already-closed
+  // area returns that record; a different assertion is a conflict, not a
+  // silent second close.
+  const prior = await sql`SELECT * FROM close_summaries WHERE business_date=${day} AND area=${area} AND recipient_role=${recipientRole} AND channel=${channel} AND delivery_status <> 'voided' AND COALESCE(close_status, 'counted') <> 'reopened' AND COALESCE(scope, 'area') <> 'shop' LIMIT 1`;
+  if (prior.length) {
+    const row = prior[0];
+    const snapshot = await closeRollupForDay(day);
+    const meta = parseJson(row.metadata, {});
+    if (meta && meta.closeFingerprint && closedRowFingerprint(row) !== fingerprint) {
+      return res.status(409).json({
+        error: 'That area is already closed for this day with different numbers — a manager must reopen it first.',
+        code: 'IDEMPOTENCY_CONFLICT',
+        duplicateReason: 'AREA_ALREADY_CLOSED',
+        summary: mapCloseSummary(row),
+        rollup: snapshot.snapshot,
+      });
+    }
+    return res.json({ ...mapCloseSummary(row), duplicate: true, duplicateReason: 'AREA_ALREADY_CLOSED', math, rollup: snapshot.snapshot });
+  }
+
+  let shopName = '';
+  try { shopName = String((await readSettingValue('shopName')) || '').trim().slice(0, 80); } catch {}
+  shopName = shopName || String(text(body.shopName, 80) || '').trim() || 'My Shop';
+  const closedByName = actor.name || String(text(body.closedByName, 80) || '').trim();
+  const openedByName = String(text(body.openedByName, 80) || '').trim();
+  const context = body.context && typeof body.context === 'object' ? body.context : {};
+  const record = buildAreaSummaryRecord({
+    shopName, businessDate: day, area, math,
+    notCountedReason: gate.state === 'not_counted' ? notCountedReason : null,
+    notCountedNote: gate.state === 'not_counted' ? notCountedNote : '',
+    closedByName, openedByName, context,
+  });
+  const id = String(body.id || `cs-${randomUUID()}`).slice(0, 160);
+  const at = new Date().toISOString();
+  const notCounted = gate.state === 'not_counted';
+  const metadata = structuredMetadata({
+    requestId: req.id, actor, channel, recipientRole, closeFingerprint: fingerprint,
+    openedByName, clientClosedByName: String(text(body.closedByName, 80) || '').trim(),
+    cashInputs: { ...cashInputs, countedCash: notCounted ? null : countedCash },
+    math: { expectedInDrawer: math.expectedInDrawer, assigned: math.assigned, unassigned: math.unassigned, variance: math.variance, status: math.status },
+  });
+  const inserted = await sql`INSERT INTO close_summaries (id,business_date,branch,area,scope,recipient_id,recipient_name,recipient_role,channel,delivery_status,close_status,counted_cash,not_counted_reason,not_counted_note,manager_id,manager_name,manager_at,headline,body,totals,sent_by,sent_by_name,delivered_at,client_write_id,metadata,created_at,updated_at)
+    VALUES (${id},${day},${shopBranch},${area},'area',${String(text(body.recipientId, 160) || '').trim() || null},${String(text(body.recipientName, 80) || '').trim()},${recipientRole},${channel},'pending',${gate.state},${notCounted ? null : countedCash},${notCounted ? notCountedReason : ''},${notCounted ? notCountedNote : ''},${notCounted ? actor.id : null},${notCounted ? actor.name : ''},${notCounted ? at : null},${record.headline},${record.body},${structuredMetadata(record.totals) || '{}'},${actor.id},${actor.name || closedByName},${at},${clientWriteId},${metadata},${at},${at})
+    ON CONFLICT DO NOTHING RETURNING *`;
+  if (!inserted.length) {
+    const existingByKey = clientWriteId ? await sql`SELECT * FROM close_summaries WHERE client_write_id=${clientWriteId}` : [];
+    const existingByArea = existingByKey.length ? existingByKey : await sql`SELECT * FROM close_summaries WHERE business_date=${day} AND area=${area} AND recipient_role=${recipientRole} AND channel=${channel} AND delivery_status <> 'voided' AND COALESCE(close_status, 'counted') <> 'reopened' AND COALESCE(scope, 'area') <> 'shop' LIMIT 1`;
+    const snapshot = await closeRollupForDay(day);
+    if (existingByArea.length) return res.json({ ...mapCloseSummary(existingByArea[0]), duplicate: true, math, rollup: snapshot.snapshot });
+    return res.status(409).json({ error: 'Close summary was not saved', code: 'SUMMARY_NOT_SAVED' });
+  }
+  const snapshot = await closeRollupForDay(day);
+  if (snapshot.rollup.status === 'closed') {
+    try { await ensureShopCloseSummary(day, snapshot.rows, snapshot.rollup); } catch {}
+  }
+  await audit('close_summary.sent', `${day} → ${recipientRole} (${area})`, actor, {
+    closeSummaryId: id, businessDate: day, channel, recipientRole, area, scope: 'area',
+    closeStatus: gate.state, countedCash: notCounted ? null : countedCash,
+    expectedInDrawer: math.expectedInDrawer, variance: math.variance,
+    recipientName: String(text(body.recipientName, 80) || '').trim(),
+  }, req.id);
+  res.json({ ...mapCloseSummary(inserted[0]), math, rollup: snapshot.snapshot });
+}
+
 // POST /api/close-summaries — the till files the close, the owner/manager reads
 // it in-app. Delivery is recorded even when the recipient never opens the app,
 // so "I sent it" is a fact, not a hope.
+//
+// Two contracts live here during rollout:
+// - scoped (`scope: 'area'` + cashInputs): the server recomputes the math,
+//   enforces the counted-or-manager-approved-not-counted gate, and derives the
+//   shop rollup from the active area records.
+// - legacy (no scope): the old client's per-area body is accepted as-is, with
+//   `branch` (the old client's area) mapped to the area identity. A legacy
+//   close with no count cannot prove a count and stays non-terminal in rollups.
 app.post('/api/close-summaries', asHandler(async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const businessDate = businessDate(body.businessDate || body.date || new Date().toISOString().slice(0, 10));
@@ -5310,31 +5637,97 @@ app.post('/api/close-summaries', asHandler(async (req, res) => {
   const actor = await requestActor(req);
   const channel = ['in_app', 'whatsapp'].includes(body.channel) ? body.channel : 'in_app';
   const recipientRole = body.recipientRole === 'manager' ? 'manager' : 'owner';
-  const clientWriteId = String(body.clientWriteId || body.idempotencyKey || '').slice(0, 200) || null;
+  if (body.scope === 'area' || body.scope === 'shop' || body.cashInputs !== undefined) {
+    return createScopedCloseSummary(req, res, { body, day: businessDate.value, actor, channel, recipientRole });
+  }
+  const clientWriteId = String(body.clientWriteId || body.idempotencyKey || '').trim().slice(0, 200) || null;
   if (clientWriteId) {
     const existing = await sql`SELECT * FROM close_summaries WHERE client_write_id=${clientWriteId}`;
     if (existing.length) return res.json({ duplicate: true, summary: mapCloseSummary(existing[0]) });
   }
-  const prior = await sql`SELECT * FROM close_summaries WHERE business_date=${businessDate.value} AND recipient_role=${recipientRole} AND channel=${channel} AND delivery_status <> 'voided' LIMIT 1`;
+  const legacyArea = String(text(body.branch, 80) || '').trim();
+  const legacyTotalsJson = structuredMetadata(body.totals) || '{}';
+  const legacyCounted = legacyCountedFromTotals(legacyTotalsValue(body.totals));
+  const prior = await sql`SELECT * FROM close_summaries WHERE business_date=${businessDate.value} AND COALESCE(area, branch) = ${legacyArea} AND recipient_role=${recipientRole} AND channel=${channel} AND delivery_status <> 'voided' AND COALESCE(close_status, 'counted') <> 'reopened' LIMIT 1`;
   if (prior.length) return res.json({ duplicate: true, summary: mapCloseSummary(prior[0]) });
   const id = String(body.id || `cs-${randomUUID()}`).slice(0, 160);
   const at = new Date().toISOString();
   const headline = text(body.headline, 200);
   const bodyText = text(body.body, 4000);
   if (!headline || !bodyText) return res.status(400).json({ error: 'A close summary needs a headline and a body', code: 'SUMMARY_EMPTY' });
-  const inserted = await sql`INSERT INTO close_summaries (id,business_date,branch,recipient_id,recipient_name,recipient_role,channel,delivery_status,headline,body,totals,sent_by,sent_by_name,delivered_at,client_write_id,metadata,created_at,updated_at)
-    VALUES (${id},${businessDate.value},${text(body.branch, 80)},${text(body.recipientId, 160) || null},${text(body.recipientName, 80) || ''},${recipientRole},${channel},'pending',${headline},${bodyText},${structuredMetadata(body.totals) || '{}'},${actor.id},${actor.name},${at},${clientWriteId},${structuredMetadata({ requestId: req.id, actor, channel, recipientRole })},${at},${at})
-    ON CONFLICT (client_write_id) WHERE client_write_id IS NOT NULL DO NOTHING RETURNING *`;
+  const inserted = await sql`INSERT INTO close_summaries (id,business_date,branch,area,scope,recipient_id,recipient_name,recipient_role,channel,delivery_status,close_status,counted_cash,headline,body,totals,sent_by,sent_by_name,delivered_at,client_write_id,metadata,created_at,updated_at)
+    VALUES (${id},${businessDate.value},${legacyArea},${legacyArea},'area',${String(text(body.recipientId, 160) || '').trim() || null},${String(text(body.recipientName, 80) || '').trim()},${recipientRole},${channel},'pending','counted',${legacyCounted},${headline},${bodyText},${legacyTotalsJson},${actor.id},${actor.name},${at},${clientWriteId},${structuredMetadata({ requestId: req.id, actor, channel, recipientRole, legacyClient: true })},${at},${at})
+    ON CONFLICT DO NOTHING RETURNING *`;
   if (!inserted.length) {
     const existing = clientWriteId ? await sql`SELECT * FROM close_summaries WHERE client_write_id=${clientWriteId}` : [];
     if (existing.length) return res.json({ duplicate: true, summary: mapCloseSummary(existing[0]) });
+    const existingByArea = await sql`SELECT * FROM close_summaries WHERE business_date=${businessDate.value} AND COALESCE(area, branch) = ${legacyArea} AND recipient_role=${recipientRole} AND channel=${channel} AND delivery_status <> 'voided' LIMIT 1`;
+    if (existingByArea.length) return res.json({ duplicate: true, summary: mapCloseSummary(existingByArea[0]) });
     return res.status(409).json({ error: 'Close summary was not saved', code: 'SUMMARY_NOT_SAVED' });
   }
+  try {
+    const snapshot = await closeRollupForDay(businessDate.value);
+    if (snapshot.rollup.status === 'closed') await ensureShopCloseSummary(businessDate.value, snapshot.rows, snapshot.rollup);
+  } catch {}
   await audit('close_summary.sent', `${businessDate.value} → ${recipientRole}`, actor, {
     closeSummaryId: id, businessDate: businessDate.value, channel, recipientRole,
     recipientName: text(body.recipientName, 80), headline,
   }, req.id);
-  res.json(mapCloseSummary(inserted[0]));
+  res.json({ ...mapCloseSummary(inserted[0]), rollup: (await closeRollupForDay(businessDate.value)).snapshot });
+}));
+
+// GET /api/close-summaries/day — the day's area records plus the derived shop
+// rollup (no client-side rollup store: this read is the rollup).
+app.get('/api/close-summaries/day', asHandler(async (req, res) => {
+  const businessDate = businessDate(req.query.businessDate || req.query.date || new Date().toISOString().slice(0, 10));
+  if (businessDate.error) return res.status(400).json({ error: businessDate.error, code: businessDate.code });
+  const snapshot = await closeRollupForDay(businessDate.value);
+  res.json({
+    businessDate: businessDate.value,
+    areas: snapshot.rows.map(mapCloseSummary),
+    rollup: snapshot.snapshot,
+  });
+}));
+
+// POST /api/close-summaries/:id/reopen — a manager reopens an area. The original
+// record is kept (status=reopened + reason/manager/time) so the audit trail is
+// append-only; a re-close creates a new record with a new attempt key.
+app.post('/api/close-summaries/:id/reopen', requireManager, asHandler(async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const reason = String(body.reason || body.note || '').trim().slice(0, 1000);
+  if (!reason) return res.status(400).json({ error: 'reason is required to reopen a closed area', code: 'REOPEN_REASON_REQUIRED' });
+  const actor = await requestActor(req);
+  const rows = await sql`SELECT * FROM close_summaries WHERE id=${req.params.id}`;
+  if (!rows.length) return res.status(404).json({ error: 'Close summary not found', code: 'SUMMARY_NOT_FOUND' });
+  const row = rows[0];
+  const reopenClientWriteId = String(body.clientWriteId || body.idempotencyKey || '').trim().slice(0, 200) || null;
+  if (reopenClientWriteId) {
+    const prior = await sql`SELECT * FROM close_summaries WHERE reopen_client_write_id=${reopenClientWriteId}`;
+    if (prior.length) {
+      const snapshot = await closeRollupForDay(prior[0].business_date);
+      return res.json({ duplicate: true, summary: mapCloseSummary(prior[0]), rollup: snapshot.snapshot });
+    }
+  }
+  if ((row.close_status || 'counted') === 'reopened') {
+    const snapshot = await closeRollupForDay(row.business_date);
+    return res.json({ duplicate: true, summary: mapCloseSummary(row), rollup: snapshot.snapshot });
+  }
+  if ((row.scope || 'area') === 'shop') {
+    return res.status(409).json({ error: 'Reopen the area records instead — the shop rollup follows them', code: 'REOPEN_AREA_INSTEAD' });
+  }
+  const at = new Date().toISOString();
+  const updated = await sql`UPDATE close_summaries SET close_status='reopened', reopened_at=${at}, reopened_by=${actor.id}, reopened_by_name=${actor.name}, reopen_reason=${reason}, reopen_client_write_id=${reopenClientWriteId}, updated_at=${at} WHERE id=${req.params.id} AND COALESCE(close_status, 'counted') <> 'reopened' RETURNING *`;
+  const savedRow = updated[0] || row;
+  // The derived shop summary for the day is no longer true; void it so the
+  // owner's inbox is not left claiming "all areas closed". It is recreated by
+  // the server when the last area closes again.
+  try { await sql`UPDATE close_summaries SET delivery_status='voided', updated_at=${at} WHERE business_date=${savedRow.business_date} AND scope='shop' AND delivery_status <> 'voided'`; } catch {}
+  await audit('close_summary.reopened', `${savedRow.business_date} ${areaLabel(savedRow)}`, actor, {
+    closeSummaryId: savedRow.id, businessDate: savedRow.business_date, area: areaLabel(savedRow),
+    reason, previousCountedCash: row.counted_cash == null ? null : Number(row.counted_cash),
+  }, req.id);
+  const snapshot = await closeRollupForDay(savedRow.business_date);
+  res.json({ summary: mapCloseSummary(savedRow), rollup: snapshot.snapshot });
 }));
 
 // GET /api/close-summaries — the recipient's inbox. scope=recipient (default)

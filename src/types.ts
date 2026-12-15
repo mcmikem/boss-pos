@@ -629,6 +629,48 @@ export interface CloseSummary {
   readAt?: string;
   sharedVia: string;
   createdAt: string;
+  // Scoped close contract: the server recomputes the math and derives the
+  // shop rollup from these area records. Legacy rows arrive with scope
+  // defaulted to 'area' and the branch as the area.
+  scope?: 'area' | 'shop';
+  area?: string;
+  status?: 'counted' | 'not_counted' | 'reopened';
+  countedCash?: number | null;
+  notCountedReason?: string;
+  notCountedNote?: string;
+  managerId?: string;
+  managerName?: string;
+  managerAt?: string;
+  reopenedAt?: string;
+  reopenedBy?: string;
+  reopenedByName?: string;
+  reopenReason?: string;
+  clientWriteId?: string;
+  metadata?: Record<string, unknown>;
+}
+
+/** The derived shop rollup for a day — a read of the active area records,
+ *  never a second write. `countedCash`/`variance` are null unless every
+ *  closed area actually counted. */
+export interface CloseDayRollup {
+  businessDate: string;
+  totalCount: number;
+  closedCount: number;
+  openAreas: string[];
+  status: 'open' | 'partial' | 'closed';
+  expectedInDrawer: number;
+  assigned: number;
+  unassigned: number;
+  countedCash: number | null;
+  variance: number | null;
+  allCounted: boolean;
+  areaRecordIds: string[];
+}
+
+export interface CloseDayResponse {
+  businessDate: string;
+  areas: CloseSummary[];
+  rollup: CloseDayRollup;
 }
 
 export interface PlannedProductionLine {

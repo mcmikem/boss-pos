@@ -71,7 +71,7 @@ export default function CloseSummaryInbox({
                     <span className="flex-1 min-w-0">
                       <span className="block text-xs font-black text-white truncate">{s.headline}</span>
                       <span className="block text-[10px] text-zinc-500 font-bold uppercase mt-0.5">
-                        {s.businessDate}{s.branch ? ` · ${s.branch}` : ''} · by {s.sentByName || 'the till'}
+                        {s.businessDate} · {s.scope === 'shop' ? 'All areas' : (s.area || s.branch || 'Area')}{s.status === 'not_counted' ? ' · not counted' : ''}{s.status === 'reopened' ? ' · reopened' : ''} · by {s.sentByName || 'the till'}
                         {s.sharedVia ? ' · shared' : ''}
                       </span>
                     </span>

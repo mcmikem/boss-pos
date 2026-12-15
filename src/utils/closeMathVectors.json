@@ -1,0 +1,374 @@
+{
+  "areaMath": [
+    {
+      "name": "uncounted area",
+      "input": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "drawerExpenses": 1000,
+        "floatOut": 0,
+        "cashOut": 0,
+        "ownerOut": 3000,
+        "managerOut": 0,
+        "bankOut": 0,
+        "closingCapital": 4000,
+        "countedCash": null
+      },
+      "expected": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "cashSales": 10000,
+        "drawerExpenses": 1000,
+        "movedOut": 3000,
+        "assigned": 7000,
+        "expectedInDrawer": 14000,
+        "unassigned": 7000,
+        "closingCapital": 4000,
+        "countedCash": null,
+        "variance": null,
+        "status": "unassigned"
+      }
+    },
+    {
+      "name": "counted matches",
+      "input": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "drawerExpenses": 1000,
+        "floatOut": 0,
+        "cashOut": 0,
+        "ownerOut": 3000,
+        "managerOut": 0,
+        "bankOut": 0,
+        "closingCapital": 4000,
+        "countedCash": 14000
+      },
+      "expected": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "cashSales": 10000,
+        "drawerExpenses": 1000,
+        "movedOut": 3000,
+        "assigned": 7000,
+        "expectedInDrawer": 14000,
+        "unassigned": 7000,
+        "closingCapital": 4000,
+        "countedCash": 14000,
+        "variance": 0,
+        "status": "balanced"
+      }
+    },
+    {
+      "name": "counted over",
+      "input": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "drawerExpenses": 1000,
+        "floatOut": 0,
+        "cashOut": 0,
+        "ownerOut": 3000,
+        "managerOut": 0,
+        "bankOut": 0,
+        "closingCapital": 4000,
+        "countedCash": 14500
+      },
+      "expected": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "cashSales": 10000,
+        "drawerExpenses": 1000,
+        "movedOut": 3000,
+        "assigned": 7000,
+        "expectedInDrawer": 14000,
+        "unassigned": 7000,
+        "closingCapital": 4000,
+        "countedCash": 14500,
+        "variance": 500,
+        "status": "variance"
+      }
+    },
+    {
+      "name": "counted short",
+      "input": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "drawerExpenses": 1000,
+        "floatOut": 0,
+        "cashOut": 0,
+        "ownerOut": 3000,
+        "managerOut": 0,
+        "bankOut": 0,
+        "closingCapital": 4000,
+        "countedCash": 13500
+      },
+      "expected": {
+        "openingCapital": 5000,
+        "collected": 12000,
+        "phoneCollected": 2000,
+        "cashSales": 10000,
+        "drawerExpenses": 1000,
+        "movedOut": 3000,
+        "assigned": 7000,
+        "expectedInDrawer": 14000,
+        "unassigned": 7000,
+        "closingCapital": 4000,
+        "countedCash": 13500,
+        "variance": -500,
+        "status": "variance"
+      }
+    },
+    {
+      "name": "zero count is valid",
+      "input": {
+        "openingCapital": 0,
+        "collected": 0,
+        "phoneCollected": 0,
+        "drawerExpenses": 0,
+        "floatOut": 0,
+        "cashOut": 0,
+        "ownerOut": 0,
+        "managerOut": 0,
+        "bankOut": 0,
+        "closingCapital": 0,
+        "countedCash": 0
+      },
+      "expected": {
+        "openingCapital": 0,
+        "collected": 0,
+        "phoneCollected": 0,
+        "cashSales": 0,
+        "drawerExpenses": 0,
+        "movedOut": 0,
+        "assigned": 0,
+        "expectedInDrawer": 0,
+        "unassigned": 0,
+        "closingCapital": 0,
+        "countedCash": 0,
+        "variance": 0,
+        "status": "balanced"
+      }
+    },
+    {
+      "name": "over moved",
+      "input": {
+        "openingCapital": 2000,
+        "collected": 1000,
+        "phoneCollected": 0,
+        "drawerExpenses": 0,
+        "floatOut": 0,
+        "cashOut": 0,
+        "ownerOut": 0,
+        "managerOut": 0,
+        "bankOut": 0,
+        "closingCapital": 5000,
+        "countedCash": null
+      },
+      "expected": {
+        "openingCapital": 2000,
+        "collected": 1000,
+        "phoneCollected": 0,
+        "cashSales": 1000,
+        "drawerExpenses": 0,
+        "movedOut": 0,
+        "assigned": 5000,
+        "expectedInDrawer": 3000,
+        "unassigned": -2000,
+        "closingCapital": 5000,
+        "countedCash": null,
+        "variance": null,
+        "status": "over-moved"
+      }
+    },
+    {
+      "name": "phone money excluded from drawer",
+      "input": {
+        "openingCapital": 1000,
+        "collected": 9000,
+        "phoneCollected": 9000,
+        "drawerExpenses": 0,
+        "floatOut": 0,
+        "cashOut": 0,
+        "ownerOut": 0,
+        "managerOut": 0,
+        "bankOut": 0,
+        "closingCapital": 0,
+        "countedCash": 1000
+      },
+      "expected": {
+        "openingCapital": 1000,
+        "collected": 9000,
+        "phoneCollected": 9000,
+        "cashSales": 0,
+        "drawerExpenses": 0,
+        "movedOut": 0,
+        "assigned": 0,
+        "expectedInDrawer": 1000,
+        "unassigned": 1000,
+        "closingCapital": 0,
+        "countedCash": 1000,
+        "variance": 0,
+        "status": "balanced"
+      }
+    },
+    {
+      "name": "rounding to whole shillings",
+      "input": {
+        "openingCapital": 1000.4,
+        "collected": 2000.6,
+        "phoneCollected": 500.4,
+        "drawerExpenses": 99.5,
+        "floatOut": 10.4,
+        "cashOut": 20.6,
+        "ownerOut": 30.5,
+        "managerOut": 40.4,
+        "bankOut": 50.5,
+        "closingCapital": 100.6,
+        "countedCash": 2355.5
+      },
+      "expected": {
+        "openingCapital": 1000,
+        "collected": 2001,
+        "phoneCollected": 500,
+        "cashSales": 1501,
+        "drawerExpenses": 100,
+        "movedOut": 153,
+        "assigned": 254,
+        "expectedInDrawer": 2401,
+        "unassigned": 2147,
+        "closingCapital": 101,
+        "countedCash": 2356,
+        "variance": -45,
+        "status": "variance"
+      }
+    }
+  ],
+  "invalidInputs": [
+    { "name": "negative opening", "field": "openingCapital", "input": { "openingCapital": -1 } },
+    { "name": "NaN collected", "field": "collected", "input": { "collected": "not-a-number" } },
+    { "name": "infinite expenses", "field": "drawerExpenses", "input": { "drawerExpenses": "Infinity" } },
+    { "name": "negative count", "field": "countedCash", "input": { "countedCash": -5 } },
+    { "name": "string amount", "field": "closingCapital", "input": { "closingCapital": "100" } }
+  ],
+  "gates": [
+    { "name": "zero count passes", "input": { "countedCash": 0 }, "expected": { "ok": true, "state": "counted" } },
+    { "name": "counted passes", "input": { "countedCash": 14000 }, "expected": { "ok": true, "state": "counted" } },
+    { "name": "uncounted without reason fails", "input": { "countedCash": null }, "expected": { "ok": false, "code": "COUNT_REQUIRED" } },
+    { "name": "uncounted with reason passes", "input": { "countedCash": null, "notCountedReason": "owner_banked" }, "expected": { "ok": true, "state": "not_counted" } },
+    { "name": "bogus reason fails", "input": { "countedCash": null, "notCountedReason": "bogus" }, "expected": { "ok": false, "code": "REASON_REQUIRED" } },
+    { "name": "empty reason fails", "input": { "countedCash": null, "notCountedReason": "" }, "expected": { "ok": false, "code": "REASON_REQUIRED" } }
+  ],
+  "rollups": [
+    {
+      "name": "partial",
+      "areas": [
+        { "area": "Eatery", "countedCash": 14000, "expectedInDrawer": 14000, "assigned": 7000, "unassigned": 7000, "variance": 0 },
+        { "area": "Drinks" }
+      ],
+      "expected": {
+        "totalCount": 2,
+        "closedCount": 1,
+        "openAreas": ["Drinks"],
+        "status": "partial",
+        "expectedInDrawer": 14000,
+        "assigned": 7000,
+        "unassigned": 7000,
+        "countedCash": null,
+        "variance": null,
+        "allCounted": false
+      }
+    },
+    {
+      "name": "closed all counted",
+      "areas": [
+        { "area": "Eatery", "countedCash": 14000, "expectedInDrawer": 14000, "assigned": 7000, "unassigned": 7000, "variance": 0 },
+        { "area": "Drinks", "countedCash": 0, "expectedInDrawer": 0, "assigned": 0, "unassigned": 0, "variance": 0 }
+      ],
+      "expected": {
+        "totalCount": 2,
+        "closedCount": 2,
+        "openAreas": [],
+        "status": "closed",
+        "expectedInDrawer": 14000,
+        "assigned": 7000,
+        "unassigned": 7000,
+        "countedCash": 14000,
+        "variance": 0,
+        "allCounted": true
+      }
+    },
+    {
+      "name": "closed with a not counted area",
+      "areas": [
+        { "area": "Eatery", "countedCash": 14000, "expectedInDrawer": 14000, "assigned": 7000, "unassigned": 7000, "variance": 0 },
+        { "area": "Drinks", "countedCash": null, "notCountedReason": "drawer_locked", "expectedInDrawer": 0, "assigned": 0, "unassigned": 0, "variance": null }
+      ],
+      "expected": {
+        "totalCount": 2,
+        "closedCount": 2,
+        "openAreas": [],
+        "status": "closed",
+        "expectedInDrawer": 14000,
+        "assigned": 7000,
+        "unassigned": 7000,
+        "countedCash": null,
+        "variance": null,
+        "allCounted": false
+      }
+    },
+    {
+      "name": "all open",
+      "areas": [{ "area": "Eatery" }, { "area": "Drinks" }],
+      "expected": {
+        "totalCount": 2,
+        "closedCount": 0,
+        "openAreas": ["Eatery", "Drinks"],
+        "status": "open",
+        "expectedInDrawer": 0,
+        "assigned": 0,
+        "unassigned": 0,
+        "countedCash": null,
+        "variance": null,
+        "allCounted": false
+      }
+    },
+    {
+      "name": "bogus reason is not terminal",
+      "areas": [{ "area": "Eatery", "countedCash": null, "notCountedReason": "bogus" }],
+      "expected": {
+        "totalCount": 1,
+        "closedCount": 0,
+        "openAreas": ["Eatery"],
+        "status": "open",
+        "expectedInDrawer": 0,
+        "assigned": 0,
+        "unassigned": 0,
+        "countedCash": null,
+        "variance": null,
+        "allCounted": false
+      }
+    },
+    {
+      "name": "empty",
+      "areas": [],
+      "expected": {
+        "totalCount": 0,
+        "closedCount": 0,
+        "openAreas": [],
+        "status": "open",
+        "expectedInDrawer": 0,
+        "assigned": 0,
+        "unassigned": 0,
+        "countedCash": null,
+        "variance": null,
+        "allCounted": false
+      }
+    }
+  ]
+}

@@ -7,7 +7,7 @@ import {
 import type { ComponentType } from 'react';
 import { Store, Users, Database, ChevronDown } from 'lucide-react';
 import { Product, Sale, Expense, Supplier, SupplierPrice, StaffMember, SaleItem, AppTheme, StoreSettings, CreditPayment, CreditEat, ProductionRegister, WastageLog, MomoTransfer, EfrisConfig, SaleSaveResult } from './types';
-import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, type BootData, type HandoverSummary, type CloseSummary, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus } from './api';
+import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, type BootData, type HandoverSummary, type CloseSummary, type CloseDayRollup, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus } from './api';
 import { enrichProductsWithIcons } from './data/icons';
 import { saveProducts, loadProducts, clearProductsCache } from './utils/cache';
 import { checkoutDraftScopeKey, readCheckoutDraftSync, loadActiveCheckoutDraft, saveActiveCheckoutDraft, clearActiveCheckoutDraft, type CheckoutDraftScope } from './utils/checkoutDraft';
@@ -2729,7 +2729,17 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       variance?: number | null;
     };
     closedByName: string;
-  }): Promise<{ id: string; body: string } | null> => {
+    countedCash?: number | null;
+    notCountedReason?: string | null;
+    notCountedNote?: string;
+    cashInputs?: {
+      openingCapital: number; collected: number; phoneCollected: number;
+      drawerExpenses: number; floatOut: number; cashOut: number; ownerOut: number;
+      managerOut: number; bankOut: number; closingCapital: number;
+      countedCash: number | null;
+    };
+    closeAttempt?: number;
+  }): Promise<{ id: string; body: string; rollup?: CloseDayRollup | null } | null> => {
     try {
       const dayTotals = closeTotals(close.businessDate, sales, expenses, creditPayments, creditEats);
       const awaiting = momoTransfers
@@ -2756,7 +2766,29 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         ownerName: settings.ownerName || '',
       });
       setCloseSummaryError('');
-      const sent = await closeSummaryApi.send({
+      // Scoped close: the server recomputes the drawer math from the cash
+      // inputs and enforces the counted-or-manager-approved gate, so the
+      // owner's briefing can never carry numbers the server did not verify.
+      // The key is deterministic per day + area + attempt: an offline retry
+      // replays the same assertion instead of filing a second close, and a
+      // manager reopen bumps the attempt on the till.
+      const attempt = Math.max(1, Math.round(close.closeAttempt || 1));
+      const sent = close.cashInputs ? await closeSummaryApi.send({
+        businessDate: close.businessDate,
+        scope: 'area',
+        area: close.branch,
+        branch: tillBranch || '',
+        channel: 'in_app',
+        recipientRole: 'owner',
+        recipientName: settings.ownerName || 'Owner',
+        cashInputs: close.cashInputs,
+        countedCash: close.countedCash ?? close.cashInputs.countedCash ?? null,
+        notCountedReason: close.notCountedReason || undefined,
+        notCountedNote: close.notCountedNote || undefined,
+        closedByName: close.closedByName || activeStaff?.name || staffName || '',
+        context: { creditGivenOut: dayTotals.credit, creditCollectedBack: dayTotals.collectedCash, awaitingHandover: awaiting },
+        clientWriteId: `${closeSummaryClientWriteId(close.businessDate, close.branch)}:${attempt}`,
+      }) : await closeSummaryApi.send({
         businessDate: close.businessDate,
         branch: close.branch,
         channel: 'in_app',
@@ -2767,7 +2799,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         totals: payload.totals,
         clientWriteId: closeSummaryClientWriteId(close.businessDate, close.branch),
       });
-      return { id: sent.id, body: payload.body };
+      return { id: sent.id, body: sent.body || payload.body, rollup: sent.rollup ?? null };
     } catch (err) {
       // The drawer count reaches the server ONLY through this summary, so a
       // silent null left the day's numbers nowhere and told the cashier it would
@@ -2775,7 +2807,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       const e = err as { code?: string; message?: string };
       closeSummaryFailure = e?.code === 'SESSION_CLOSED'
         ? 'that day\u2019s books are closed \u2014 reopen the day and send again'
-        : (e?.message ? String(e.message).slice(0, 70) : 'no reason given');
+        : e?.code === 'MANAGER_REQUIRED'
+          ? 'closing without a count needs a manager \u2014 sign in with a manager PIN and close again'
+          : e?.code === 'IDEMPOTENCY_CONFLICT' || e?.code === 'AREA_ALREADY_CLOSED' || (e as { duplicateReason?: string })?.duplicateReason === 'AREA_ALREADY_CLOSED'
+            ? 'that area is already closed with different numbers \u2014 reopen the day and close again'
+            : (e?.message ? String(e.message).slice(0, 70) : 'no reason given');
       setCloseSummaryError(closeSummaryFailure);
       return null;
     }

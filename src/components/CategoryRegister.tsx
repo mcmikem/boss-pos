@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flatMap } from '../utils/arrays';
 import {
   Users, PackageX, Plus, Trash2, X,
@@ -7,7 +7,7 @@ import {
 import StatementModal from './StatementModal';
 import BeginnerTip from './BeginnerTip';
 import { t } from '../utils/i18n';
-import type { CreditEat, ProductionRegister, WastageLog, Product, MomoTransfer, Sale, Expense, StaffMember, ProductionPlanRecord } from '../types';
+import type { CreditEat, ProductionRegister, WastageLog, Product, MomoTransfer, Sale, Expense, StaffMember, ProductionPlanRecord, CloseDayRollup, CloseSummary } from '../types';
 import { localDayKey, localMonthKey, todayLocalKey, middayStamp, shiftDayKey } from '../utils/dates';
 import { daysOverdue, ageingBucket } from '../utils/creditAge';
 import { isDailyMakeCategory, CATEGORY_WORKFLOW_HINT } from '../utils/dailyMake';
@@ -21,7 +21,8 @@ import { pushNotice } from '../utils/notifications';
 import { isLiveSale } from '../utils/saleStatus';
 import { supplierWhatsAppUrl } from '../utils/suppliers';
 import { buildProductionPlan, plannableProducts } from '../utils/productionPlan';
-import { productionPlanApi } from '../api';
+import { productionPlanApi, closeSummaryApi } from '../api';
+import { checkCloseGate, NOT_COUNTED_REASONS, NOT_COUNTED_REASON_LABELS, isNotCountedReason, type NotCountedReason } from '../utils/closeMath';
 import { confirmDialog, promptDialog } from './Dialog';
 
 interface CategoryRegisterProps {
@@ -82,7 +83,17 @@ interface CategoryRegisterProps {
     branch: string;
     cash: DayCashResult;
     closedByName: string;
-  }) => Promise<{ id: string; body: string } | null>;
+    countedCash?: number | null;
+    notCountedReason?: string | null;
+    notCountedNote?: string;
+    cashInputs?: {
+      openingCapital: number; collected: number; phoneCollected: number;
+      drawerExpenses: number; floatOut: number; cashOut: number; ownerOut: number;
+      managerOut: number; bankOut: number; closingCapital: number;
+      countedCash: number | null;
+    };
+    closeAttempt?: number;
+  }) => Promise<{ id: string; body: string; rollup?: CloseDayRollup | null } | null>;
   // Commit tomorrow's production plan. Resolves with the saved server record
   // (priced from live recipes); the App turns its total into the ingredient
   // money so the kitchen never works from a stale typed guess.
@@ -570,13 +581,54 @@ export default function CategoryRegister({
       setSentSummaryBody('');
     }
   }, [summarySentKey]);
+  // The derived shop rollup is a server read of the day's active area records.
+  // The header and chips below never claim a close the server has not seen.
+  const [dayRollup, setDayRollup] = useState<CloseDayRollup | null>(null);
+  const [dayAreas, setDayAreas] = useState<CloseSummary[]>([]);
+  const refreshDayRollup = useCallback(async () => {
+    try {
+      const res = await closeSummaryApi.day(todayStr());
+      setDayRollup(res.rollup || null);
+      setDayAreas(Array.isArray(res.areas) ? res.areas : []);
+    } catch {}
+  }, []);
+  useEffect(() => { void refreshDayRollup(); }, [refreshDayRollup, dayClosedAt]);
+  // The server recomputes the drawer equation from these raw inputs; the
+  // till's expected/assigned/variance are a preview only.
+  const closeCashInputs = () => ({
+    openingCapital: smartCash.openingCapital,
+    collected: smartCash.collected,
+    phoneCollected: smartCash.phoneCollected || 0,
+    drawerExpenses: smartCash.drawerExpenses,
+    floatOut: smartCash.floatOut,
+    cashOut: smartCash.cashOut,
+    ownerOut: smartCash.ownerOut,
+    managerOut: managerOutToday,
+    bankOut: smartCash.bankOut || 0,
+    closingCapital: smartCash.closingCapital,
+    countedCash: countedSelected,
+  });
+  const closeAttemptFor = (cat: string): number => {
+    try { return Math.max(1, parseInt(localStorage.getItem(`boss_pos_close_attempt_${todayStr()}::${cat}`) || '1', 10) || 1); } catch { return 1; }
+  };
   const finishCloseDay = async () => {
-    // Closing the books was one unguarded tap, and undoing it needs a manager
-    // PIN — so a cashier could lock the day but not unlock it. The question
-    // names what is unfinished, because that is the whole risk: a
-    // variance nobody looked at, or money still unassigned.
+    // A close is only valid with a physical count or a manager-approved
+    // not-counted reason. The server enforces the same gate, so stopping
+    // here is honesty, not bureaucracy: a drawer nobody looked at cannot
+    // quietly become a closed day.
+    const gate = closeGate;
+    if (!gate.ok) {
+      triggerToast(gate.error, 'error');
+      scrollToSection('close-count');
+      return;
+    }
+    if (gate.state === 'not_counted' && !canManageMoneyOut) {
+      triggerToast('Only a manager can close without a count — sign in with your manager PIN', 'error');
+      onRequestManagerSignIn?.();
+      return;
+    }
     const outstanding: string[] = [];
-    if (countedSelected == null) outstanding.push('the drawer has not been counted');
+    if (gate.state === 'not_counted' && notCountedSelected) outstanding.push(`closing without a count — ${NOT_COUNTED_REASON_LABELS[notCountedSelected.reason]}`);
     if (shopCash.unassigned > 0.5) outstanding.push(`${fmt(shopCash.unassigned)} has not been assigned to float, owner or a manager`);
     if (smartCash.variance && Math.abs(smartCash.variance) > 0.5) {
       outstanding.push(`the drawer is ${smartCash.variance > 0 ? 'over' : 'short'} by ${fmt(Math.abs(smartCash.variance))}`);
@@ -603,6 +655,11 @@ export default function CategoryRegister({
           branch: selected,
           cash: smartCash,
           closedByName: staffName || '',
+          countedCash: countedSelected,
+          notCountedReason: gate.state === 'not_counted' ? notCountedSelected?.reason ?? null : null,
+          notCountedNote: gate.state === 'not_counted' ? notCountedSelected?.note || '' : '',
+          cashInputs: closeCashInputs(),
+          closeAttempt: closeAttemptFor(selected),
         });
         if (sent) {
           try {
@@ -612,6 +669,11 @@ export default function CategoryRegister({
           setSummarySentId(sent.id);
           setSentSummaryBody(sent.body);
           triggerToast('Close summary sent to the owner', 'success');
+          if (sent.rollup) setDayRollup(sent.rollup);
+          if (sent.rollup?.status === 'closed') {
+            triggerToast(`Shop closed — all ${sent.rollup.closedCount} of ${sent.rollup.totalCount} areas are in`, 'success');
+          }
+          void refreshDayRollup();
         }
       } catch {
         triggerToast('Day is closed — the owner summary will send on the next sync', 'info');
@@ -640,6 +702,22 @@ export default function CategoryRegister({
       onRequestManagerSignIn?.();
       return;
     }
+    // Reopening a filed area summary needs a reason on the record. Ask before
+    // anything changes on the server, so cancelling leaves the day closed.
+    let reopenReason = '';
+    if (summarySentId) {
+      const reason = await promptDialog({
+        title: 'Reopen this area?',
+        message: `Why are you reopening ${selected} for today? The close stays on the record as reopened.`,
+        validate: (v) => (v.trim() ? null : 'A reason is required'),
+        confirmLabel: 'Reopen area',
+      });
+      if (reason == null) {
+        triggerToast('Reopen cancelled — the day stays closed', 'info');
+        return;
+      }
+      reopenReason = reason;
+    }
     setReopening(true);
     try {
       if (onReopenDay) await onReopenDay();
@@ -649,8 +727,26 @@ export default function CategoryRegister({
     } finally {
       setReopening(false);
     }
+    if (summarySentId) {
+      try {
+        const res = await closeSummaryApi.reopen(summarySentId, reopenReason, `${summarySentId}:reopen:${closeAttemptFor(selected)}`);
+        if (res.rollup) setDayRollup(res.rollup);
+      } catch (err) {
+        triggerToast(`Books reopened, but the area summary was not — ${err instanceof Error ? err.message.slice(0, 80) : 'try again'}`, 'error');
+        return;
+      }
+      try {
+        const attemptKey = `boss_pos_close_attempt_${todayStr()}::${selected}`;
+        localStorage.setItem(attemptKey, String(closeAttemptFor(selected) + 1));
+        localStorage.removeItem(summarySentKey);
+        localStorage.removeItem(`${summarySentKey}:body`);
+      } catch {}
+      setSummarySentId(null);
+      setSentSummaryBody('');
+    }
     try { localStorage.removeItem(closedStoreKey); } catch {}
     setDayClosedAt(null);
+    void refreshDayRollup();
     triggerToast('Day reopened — books are open again', 'success');
   };
   const [showCloseHelp, setShowCloseHelp] = useState(false);
@@ -744,6 +840,7 @@ export default function CategoryRegister({
   const cashOutToday = todayMoneyOut.filter(t => (t.to || 'float') === 'cash').reduce((s, t) => s + t.amount, 0);
   const ownerOutToday = todayMoneyOut.filter(t => (t.to || 'float') === 'owner').reduce((s, t) => s + t.amount, 0);
   const bankOutToday = todayMoneyOut.filter(t => t.to === 'bank').reduce((s, t) => s + t.amount, 0);
+  const managerOutToday = todayMoneyOut.filter(t => t.to === 'manager').reduce((s, t) => s + t.amount, 0);
   const catMomoTransfers = momoTransfers.filter(t => t.category === selected);
   const pastTransfers = catMomoTransfers
     .filter(t => localDayKey(t.createdAt) !== todayStr())
@@ -794,6 +891,34 @@ export default function CategoryRegister({
     } catch {}
   };
   const countedSelected = countedByCat[selected] ?? null;
+  // Closing without a count is a recorded state, not an absence: the reason
+  // (and optional note) is kept per day + area exactly like the count itself.
+  const [notCountedByCat, setNotCountedByCat] = useState<Record<string, { reason: NotCountedReason; note: string } | null>>(() => {
+    const out: Record<string, { reason: NotCountedReason; note: string } | null> = {};
+    const day = todayLocalKey();
+    for (const cat of segments) {
+      let value: { reason: NotCountedReason; note: string } | null = null;
+      try {
+        const raw = localStorage.getItem(`boss_pos_notcounted_${day}_${cat}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && isNotCountedReason(parsed.reason)) value = { reason: parsed.reason, note: String(parsed.note || '').slice(0, 200) };
+        }
+      } catch {}
+      out[cat] = value;
+    }
+    return out;
+  });
+  const setNotCounted = (cat: string, value: { reason: NotCountedReason; note: string } | null) => {
+    setNotCountedByCat(prev => ({ ...prev, [cat]: value }));
+    try {
+      const key = `boss_pos_notcounted_${todayLocalKey()}_${cat}`;
+      if (value == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  };
+  const notCountedSelected = notCountedByCat[selected] ?? null;
+  const closeGate = checkCloseGate({ countedCash: countedSelected, notCountedReason: notCountedSelected?.reason ?? null });
 
   const smartCash = useMemo(() => computeDayCash({
     category: selected,
@@ -806,9 +931,10 @@ export default function CategoryRegister({
     floatOut: floatOutToday,
     cashOut: cashOutToday,
     ownerOut: ownerOutToday,
+    managerOut: managerOutToday,
     bankOut: bankOutToday,
     countedCash: countedSelected,
-  }), [selected, todayKey, eodCapital, capForSelected, collectedToday, drawerExpensesToday, floatOutToday, cashOutToday, ownerOutToday, bankOutToday, tenderToday, countedSelected]);
+  }), [selected, todayKey, eodCapital, capForSelected, collectedToday, drawerExpensesToday, floatOutToday, cashOutToday, ownerOutToday, managerOutToday, bankOutToday, tenderToday, countedSelected]);
 
   // A close that filed locally while offline leaves no server summary. The
   // card below promises "will send on the next sync" — this effect is what
@@ -825,6 +951,11 @@ export default function CategoryRegister({
       branch: selected,
       cash: smartCash,
       closedByName: staffName || '',
+      countedCash: countedSelected,
+      notCountedReason: notCountedSelected?.reason ?? null,
+      notCountedNote: notCountedSelected?.note || '',
+      cashInputs: closeCashInputs(),
+      closeAttempt: closeAttemptFor(selected),
     }).then(sent => {
       if (!sent) return;
       try {
@@ -834,8 +965,10 @@ export default function CategoryRegister({
       setSummarySentId(sent.id);
       setSentSummaryBody(sent.body);
       triggerToast('Close summary sent to the owner', 'success');
+      if (sent.rollup) setDayRollup(sent.rollup);
+      void refreshDayRollup();
     }).catch(() => {});
-  }, [dayClosedAt, summarySentId, summarySentKey, onCloseDayFinished, closeSummaryAuto, blind, selected, smartCash, staffName]);
+  }, [dayClosedAt, summarySentId, summarySentKey, onCloseDayFinished, closeSummaryAuto, blind, selected, smartCash, staffName, countedSelected, notCountedSelected]); // eslint-disable-line react-hooks/exhaustive-deps
   // Shop-wide reconciliation on ONE basis, so the headline figures add up:
   // expectedInDrawer = assigned + unassigned, always.
   const shopCash = useMemo(() => {
@@ -1153,19 +1286,21 @@ export default function CategoryRegister({
   // made her read a status display to find out what to do, so the steps are
   // computed here and the screen leads with the one that is next.
   const closeSteps = useMemo(() => {
-    const cashDone = countedSelected != null;
+    const cashDone = countedSelected != null || !!notCountedSelected?.reason;
     const moneyDone = shopCash.unassigned <= 0.5;
     return [
-      { key: 'cash', label: 'Count the drawer', hint: cashDone
-        ? `Counted ${fmt(countedSelected as number)}${smartCash.variance ? ` · ${smartCash.variance > 0 ? '+' : '−'}${fmt(Math.abs(smartCash.variance))}` : ' · matches'}`
-        : `Expected ${fmt(smartCash.expectedInDrawer)}`, target: 'close-count', auto: cashDone },
+      { key: 'cash', label: 'Count the drawer', hint: countedSelected != null
+        ? `Counted ${fmt(countedSelected)}${smartCash.variance ? ` · ${smartCash.variance > 0 ? '+' : '−'}${fmt(Math.abs(smartCash.variance))}` : ' · matches'}`
+        : notCountedSelected
+          ? `Not counted — ${NOT_COUNTED_REASON_LABELS[notCountedSelected.reason]}`
+          : `Expected ${fmt(smartCash.expectedInDrawer)}`, target: 'close-count', auto: cashDone },
       { key: 'money', label: 'Decide tonight’s money', hint: moneyDone
         ? 'All assigned'
         : `${fmt(shopCash.unassigned)} not yet assigned`, target: 'close-money', auto: moneyDone },
       ...(showProduction ? [{ key: 'leftovers', label: 'Check leftovers & losses', hint: `${balanceRows.length} lines • ${totalAutoCarry} auto-carry`, target: 'close-balance', auto: false }] : []),
       { key: 'business', label: 'Check today’s business', hint: `${fmt(collectedToday)} sold • ${openCredits.length} debt${openCredits.length !== 1 ? 's' : ''} open`, target: 'close-glance', auto: false },
     ] as Array<{ key: string; label: string; hint: string; target: string; auto: boolean }>;
-  }, [countedSelected, shopCash.unassigned, smartCash, showProduction, balanceRows.length, totalAutoCarry, collectedToday, openCredits.length, fmt]);
+  }, [countedSelected, notCountedSelected, shopCash.unassigned, smartCash, showProduction, balanceRows.length, totalAutoCarry, collectedToday, openCredits.length, fmt]);
   const stepDone = (k: string, auto?: boolean) => (auto ? true : !!closeTicks[k]);
   const nextStep = useMemo(() => closeSteps.find(s => !stepDone(s.key, s.auto)) || null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1203,7 +1338,7 @@ export default function CategoryRegister({
         <div className="min-w-0">
           <h2 className="text-lg font-black text-white uppercase tracking-tight font-display">{t(lang, 'closeDayCta')}</h2>
           <p className="text-xs text-zinc-500 font-bold tabular-nums truncate">
-            {segments.length} area{segments.length === 1 ? '' : 's'} • {shopCash.unassigned > 0.5 ? `${fmt(shopCash.unassigned)} to assign` : 'all assigned'}{shopCash.variance != null && Math.abs(shopCash.variance) > 0.5 ? ` • ${shopCash.variance > 0 ? '+' : '−'}${fmt(Math.abs(shopCash.variance))} diff` : ' • counted ✓'}
+            {dayRollup && dayRollup.totalCount > 0 ? `${dayRollup.closedCount} of ${dayRollup.totalCount} areas closed` : `${segments.length} area${segments.length === 1 ? '' : 's'}`} • {shopCash.unassigned > 0.5 ? `${fmt(shopCash.unassigned)} to assign` : 'all assigned'}{shopCash.variance != null && Math.abs(shopCash.variance) > 0.5 ? ` • ${shopCash.variance > 0 ? '+' : '−'}${fmt(Math.abs(shopCash.variance))} diff` : ' • counted ✓'}
           </p>
         </div>
       </div>
@@ -1224,6 +1359,7 @@ export default function CategoryRegister({
         const ordered = [...segments].sort((a, b) => (todayCollectedByCategory[b] || 0) - (todayCollectedByCategory[a] || 0));
         const active = ordered.filter(cat => (todayCollectedByCategory[cat] || 0) > 0);
         const idle = ordered.filter(cat => (todayCollectedByCategory[cat] || 0) <= 0);
+        const closedAreaNames = new Set(dayAreas.filter(a => a.status !== 'reopened').map(a => a.area || a.branch));
         const chip = (cat: string) => {
           const sold = todayCollectedByCategory[cat] || 0;
           return (
@@ -1233,7 +1369,7 @@ export default function CategoryRegister({
                   ? 'bg-gold-brand border-gold-brand text-black'
                   : 'bg-[#141414]/60 border-white/5 text-zinc-400 hover:text-zinc-200'
               }`}>
-              {cat}{sold > 0 && <span className="opacity-60"> • {compactUGX(sold)}</span>}
+              {cat}{closedAreaNames.has(cat) ? ' ✓' : ''}{sold > 0 && <span className="opacity-60"> • {compactUGX(sold)}</span>}
             </button>
           );
         };
@@ -1506,7 +1642,7 @@ export default function CategoryRegister({
                       const raw = e.target.value;
                       if (raw === '') { setCounted(selected, null); return; }
                       const n = parseFloat(raw);
-                      if (Number.isFinite(n) && n >= 0) setCounted(selected, Math.round(n));
+                      if (Number.isFinite(n) && n >= 0) { setCounted(selected, Math.round(n)); if (notCountedSelected) setNotCounted(selected, null); }
                     }}
                     className="mt-1 w-full bg-zinc-900 border border-zinc-800 text-gold-brand rounded-lg h-11 px-2 text-base font-black tabular-nums focus:border-gold-brand outline-none text-center" />
                 </div>
@@ -1518,12 +1654,37 @@ export default function CategoryRegister({
                   </p>
                 </div>
               </div>
+              {countedSelected == null && (
+                <div className="mt-3 rounded-xl border border-amber-800/40 bg-amber-950/20 p-3">
+                  <p className="text-[11px] font-black uppercase tracking-wide text-amber-200">Couldn’t count this drawer?</p>
+                  <p className="text-[11px] font-bold text-zinc-400 mt-1 leading-relaxed">
+                    {canManageMoneyOut
+                      ? 'Record why instead. The close is kept on the record as not counted — it never claims a count that did not happen.'
+                      : 'A manager must approve closing without a count. You can still record the reason; signing in as a manager completes the close.'}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 mt-2" role="radiogroup" aria-label="Reason the drawer was not counted">
+                    {NOT_COUNTED_REASONS.map(r => (
+                      <button key={r} type="button" role="radio" aria-checked={notCountedSelected?.reason === r}
+                        onClick={() => setNotCounted(selected, { reason: r, note: notCountedSelected?.note || '' })}
+                        className={`min-h-[44px] px-2 rounded-lg text-[11px] font-black uppercase tracking-wide border transition-all cursor-pointer active:scale-95 ${notCountedSelected?.reason === r ? 'bg-amber-500 border-amber-500 text-black' : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-amber-600/60'}`}>
+                        {NOT_COUNTED_REASON_LABELS[r]}
+                      </button>
+                    ))}
+                  </div>
+                  {notCountedSelected && (
+                    <input type="text" value={notCountedSelected.note} maxLength={200} placeholder="Add a note (optional)"
+                      aria-label="Note for closing without a count"
+                      onChange={(e) => setNotCounted(selected, { reason: notCountedSelected.reason, note: e.target.value })}
+                      className="mt-2 w-full h-11 bg-zinc-900 border border-zinc-800 rounded-lg px-3 text-sm font-bold text-white outline-none focus:border-amber-500" />
+                  )}
+                </div>
+              )}
               <p className={`text-[11px] font-bold uppercase mt-2 ${
                 blind ? 'text-zinc-500'
                 : smartCash.status === 'variance' ? 'text-rose-300'
                 : smartCash.status === 'balanced' ? 'text-emerald-300'
                 : 'text-amber-300'}`}>
-                {blind ? 'Noted — the manager sees the rest.' : smartCash.message}
+                {blind ? 'Noted — the manager sees the rest.' : countedSelected == null && notCountedSelected ? `Not counted — ${NOT_COUNTED_REASON_LABELS[notCountedSelected.reason]}. Manager approval is recorded with the close.` : smartCash.message}
               </p>
               <button onClick={async () => {
                   const raw = await promptDialog({ title: 'Recount opening', message: `Recount opening cash for ${selected} (yesterday's capital)?`, defaultValue: String(blind ? '' : smartCash.openingCapital), inputMode: 'numeric', placeholder: '0', confirmLabel: 'Recount' });
