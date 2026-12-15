@@ -143,6 +143,7 @@ export default function Bookings({ triggerToast, onAddSale, staffName, tillBranc
               amount: topUp, method: 'Cash',
               customerName: updated.customerName,
               key: updated.id,
+              stage: 'topup',
             });
               } catch {
             triggerToast('The balance was not recorded, so the job is still open', 'error');
@@ -163,6 +164,8 @@ export default function Bookings({ triggerToast, onAddSale, staffName, tillBranc
               label: `Booking: ${created.service}`,
               amount: created.deposit, method: 'Cash',
               customerName: created.customerName,
+              key: created.id,
+              stage: 'deposit',
             });
               } catch {
             triggerToast('The balance was not recorded, so the job is still open', 'error');
@@ -201,6 +204,8 @@ export default function Bookings({ triggerToast, onAddSale, staffName, tillBranc
           label: `Booking: ${b.service}`,
           amount: balance, method,
           customerName: b.customerName,
+          key: b.id,
+          stage: 'balance',
         });
       } catch {
         triggerToast('The balance was not recorded, so the job is still open', 'error');

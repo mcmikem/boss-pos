@@ -1,6 +1,7 @@
-import { Sale, Expense, Product, CreditPayment } from '../types';
+import { Sale, Expense, Product, CreditPayment, CreditEat, MomoTransfer } from '../types';
 import { localDayKey, todayLocalKey } from './dates';
 import { isLiveSale } from './saleStatus';
+import { apportionAmount, saleCategoryWeights, collectionsByCategory } from './cashflow';
 
 export interface CloseTotals {
   day: string;
@@ -18,6 +19,8 @@ export interface CloseTotals {
   // Debt collected in cash today is not revenue (it was counted at sale) but
   // it IS cash in hand — the close buckets need it separated from takings.
   collectedCash: number;
+  collectedMomo: number;
+  collectedTotal: number;
   debtOutstanding: number;
 }
 
@@ -36,27 +39,91 @@ export function closeTotals(
   const refunded = sales.filter(s => localDayKey(s.timestamp) === day && s.refunded).length;
   const voided = sales.filter(s => localDayKey(s.timestamp) === day && s.voided).length;
   const dayExpenses = expenses.filter(e => localDayKey(e.timestamp) === day);
-  const dayCollections = creditPayments.filter(p => localDayKey(p.createdAt) === day);
+  const dayCollections = creditPayments.filter(p => localDayKey(p.collectedAt || p.createdAt) === day);
   const revenue = daySales.reduce((a, s) => a + s.total, 0);
-  const cash = daySales.filter(s => s.paymentMethod === 'Cash').reduce((a, s) => a + s.total, 0);
-  const mtn = daySales.filter(s => s.paymentMethod === 'MTN MoMo').reduce((a, s) => a + s.total, 0);
-  const airtel = daySales.filter(s => s.paymentMethod === 'Airtel Money').reduce((a, s) => a + s.total, 0);
+  let cash = 0;
+  let mtn = 0;
+  let airtel = 0;
+  for (const sale of daySales) {
+    if (sale.paymentMethod === 'Cash') cash += sale.total;
+    else if (sale.paymentMethod === 'MTN MoMo') mtn += sale.total;
+    else if (sale.paymentMethod === 'Airtel Money') airtel += sale.total;
+    else if (sale.paymentMethod === 'Split') {
+      for (const leg of sale.splitTenders || []) {
+        if (leg.method === 'Cash') cash += leg.amount || 0;
+        else if (leg.method === 'MTN MoMo') mtn += leg.amount || 0;
+        else if (leg.method === 'Airtel Money') airtel += leg.amount || 0;
+      }
+    }
+  }
   const momo = mtn + airtel;
   const credit = daySales.filter(s => s.paymentMethod === 'Credit / Book').reduce((a, s) => a + s.total, 0);
   const cogs = daySales.reduce((a, s) => a + s.items.reduce((b, it) => b + (it.unitCost || 0) * it.qty, 0), 0);
   const expTotal = dayExpenses.reduce((a, e) => a + e.amount, 0);
-  const collectedCash = dayCollections.reduce((a, p) => a + (p.amount || 0), 0);
+  const collectedCash = dayCollections.reduce((a, p) => a + (!p.paymentMethod || p.paymentMethod === 'Cash' ? (p.amount || 0) : 0), 0);
+  const collectedMomo = dayCollections.reduce((a, p) => a + (p.paymentMethod === 'MTN MoMo' || p.paymentMethod === 'Airtel Money' ? (p.amount || 0) : 0), 0);
+  const collectedTotal = dayCollections.reduce((a, p) => a + (p.amount || 0), 0);
   // True net debt across till credit AND the book, after every recorded
-  // payment — never the gross of today's credit sales alone.
+  // payment — never the gross of today's credit sales alone. Seller-safe sale
+  // balances cover sessions where raw payment history is manager-only.
   const paidBySale: Record<string, number> = {};
   for (const p of creditPayments) paidBySale[p.saleId] = (paidBySale[p.saleId] || 0) + (p.amount || 0);
   const saleDebt = sales
     .filter(s => isLiveSale(s) && s.paymentMethod === 'Credit / Book' && s.customerName)
-    .reduce((a, s) => a + Math.max(0, s.total - (paidBySale[s.id] || 0)), 0);
+    .reduce((a, s) => a + Math.max(0, s.total - Math.max(Number(s.paidAmount) || 0, paidBySale[s.id] || 0)), 0);
   const bookDebt = creditEats
     .filter(e => !e.paid)
     .reduce((a, e) => a + Math.max(0, e.total - (e.paidAmount || 0)), 0);
-  return { day, saleCount: daySales.length, revenue, cash, momo, mtn, airtel, credit, refunds: refunded, voids: voided, expenses: expTotal, net: revenue - cogs - expTotal, collectedCash, debtOutstanding: Math.round((saleDebt + bookDebt) * 100) / 100 };
+  return { day, saleCount: daySales.length, revenue, cash, momo, mtn, airtel, credit, refunds: refunded, voids: voided, expenses: expTotal, net: revenue - cogs - expTotal, collectedCash, collectedMomo, collectedTotal, debtOutstanding: Math.round((saleDebt + bookDebt) * 100) / 100 };
+}
+
+// Department-scoped credit and collection totals for the close summary.
+// A department close must never borrow the shop-wide credit figure or another
+// department's debt collections. Sale lines are apportioned by their own
+// category weights, exactly as collectedByCategory/collectionsByCategory do.
+export interface DepartmentCreditTotals {
+  creditGivenOut: number;
+  creditCollectedCash: number;
+  creditCollectedMomo: number;
+  creditCollectedTotal: number;
+  awaitingHandover: number;
+}
+
+export function awaitingHandoverFor(
+  dateStr: string,
+  category: string,
+  momoTransfers: MomoTransfer[] = [],
+): number {
+  const day = dateStr || todayLocalKey();
+  return momoTransfers
+    .filter((t) => (!category || t.category === category) && t.receiptStatus === 'requested' && localDayKey(t.createdAt) === day)
+    .reduce((sum, t) => sum + (t.amount || 0), 0);
+}
+
+export function departmentCreditTotals(
+  dateStr: string,
+  category: string,
+  sales: Sale[],
+  products: Product[],
+  creditPayments: CreditPayment[] = [],
+  creditEats: CreditEat[] = [],
+  momoTransfers: MomoTransfer[] = [],
+): DepartmentCreditTotals {
+  const day = dateStr || todayLocalKey();
+  let creditGivenOut = 0;
+  for (const sale of sales) {
+    if (!isLiveSale(sale) || localDayKey(sale.timestamp) !== day) continue;
+    if (sale.paymentMethod !== 'Credit / Book') continue;
+    creditGivenOut += apportionAmount(sale.total, saleCategoryWeights(sale, products)).get(category) || 0;
+  }
+  const bucket = collectionsByCategory(sales, products, creditPayments, creditEats, day)[category] || { cash: 0, momo: 0 };
+  return {
+    creditGivenOut,
+    creditCollectedCash: bucket.cash,
+    creditCollectedMomo: bucket.momo,
+    creditCollectedTotal: bucket.cash + bucket.momo,
+    awaitingHandover: awaitingHandoverFor(day, category, momoTransfers),
+  };
 }
 
 // One-message close-out for the owner on WhatsApp: what came in, in what
@@ -68,7 +135,7 @@ export function buildCloseSummary(shopName: string, t: CloseTotals, sellerName?:
     `Sales: ${t.saleCount} · ${n(t.revenue)} UGX${t.refunds > 0 ? ` (${t.refunds} refunded)` : ''}${t.voids > 0 ? ` (${t.voids} voided)` : ''}`,
     `Cash: ${n(t.cash)} · MTN: ${n(t.mtn)} · Airtel: ${n(t.airtel)}`,
     ...(t.credit > 0 ? [`Still on credit: ${n(t.credit)}`] : []),
-    ...(t.collectedCash > 0 ? [`Debts collected: ${n(t.collectedCash)}`] : []),
+    ...(t.collectedTotal > 0 ? [`Debts collected: ${n(t.collectedTotal)}`] : []),
     ...(t.debtOutstanding > 0 ? [`Total still owed: ${n(t.debtOutstanding)}`] : []),
     `Expenses: ${n(t.expenses)}`,
     `Left (after stock + expenses): ${n(t.net)} UGX`,

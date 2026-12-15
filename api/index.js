@@ -8,7 +8,7 @@ import { defaultEfrisConfig, sanitizeEfrisConfig, buildInvoicePayload, simulateS
 import { creditLimitDecision, normalizeCreditKey, summarizeCreditBalances } from './creditLimits.js';
 import { normalizeReportRange } from './reportRange.js';
 import { TILL_ROLE, managerAllowed, MANAGER_REQUIRED_CODE, selfUndoAllowed } from './authz.js';
-import { aggregateSaleLines, saleTotals, validatePayment, validateProductIdentity, discountRequiresManager, actorContext, structuredMetadata, buildAgingReport, normalizeBarcode, normalizeImei, roundMoney } from './businessRules.js';
+import { aggregateSaleLines, saleTotals, validatePayment, validateProductIdentity, discountRequiresManager, actorContext, structuredMetadata, buildAgingReport, normalizeBarcode, normalizeImei, roundMoney, inspectSaleIntegrity } from './businessRules.js';
 import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, validateCloseSession, validateHandover, validateExpense, validateCreditCollection, validateProductionPlan, validateSaleChangeRequest, planLineCost, parseProductRecipe, quantity, businessDate, recipeCostOnlyUpdate, isTillOwnedSettingsPayload, nearMissCategory } from './operationsRules.js';
 import { calculateCloseTotals, normalizeExpenseCategories, categoryRenameViolation, normalizePaymentMethod, validateSettlementTransition, validateExpenseTransition, validateReference, scopeValues } from './operationsBusiness.js';
 import { PURCHASE_ORDER_STATUSES, RECEIVABLE_STATUSES, roundQuantity, expiryDateValue, normalizeOrderNumber, purchaseOrderTotals, receiptPlan, receiptSummary } from './procurementRules.js';
@@ -633,7 +633,11 @@ async function initDB() {
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   )`;
   try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_cwid ON close_summaries(client_write_id) WHERE client_write_id IS NOT NULL`; } catch {}
-  try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_day ON close_summaries(business_date, recipient_role, channel) WHERE delivery_status <> 'voided'`; } catch {}
+  // Close summaries are one per day + department (branch='' means the whole
+  // shop), not one per day for the entire business. The old shop-wide index
+  // silently turned a second department's close into the first one's summary.
+  try { await sql`DROP INDEX IF EXISTS idx_close_summaries_day`; } catch {}
+  try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_close_summaries_day_branch ON close_summaries(business_date, branch, recipient_role, channel) WHERE delivery_status <> 'voided'`; } catch {}
   try { await sql`CREATE INDEX IF NOT EXISTS idx_close_summaries_recipient ON close_summaries(recipient_id, delivery_status, created_at DESC)`; } catch {}
   await sql`CREATE TABLE IF NOT EXISTS shift_handovers (
     id TEXT PRIMARY KEY, from_staff_id TEXT, from_staff_name TEXT DEFAULT '', to_staff_id TEXT NOT NULL, to_staff_name TEXT DEFAULT '',
@@ -1827,7 +1831,9 @@ app.use((req, res, next) => {
   const send = res.json.bind(res);
   res.json = (body) => {
     const etag = '"' + createHash('sha1').update(JSON.stringify(body)).digest('hex') + '"';
-    res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=300');
+    // /api/boot is the till's authoritative post-write refresh. A stale-while-
+    // revalidate response here can replay pre-sale stock and sales for minutes.
+    res.setHeader('Cache-Control', req.path === '/api/boot' ? 'private, no-store' : 'private, max-age=30, stale-while-revalidate=300');
     res.setHeader('ETag', etag);
     if (req.headers['if-none-match'] === etag) {
       res.status(304).end();
@@ -2148,7 +2154,10 @@ app.put('/api/products/:id', asHandler(async (req, res) => {
   }
   const serverUpdatedAt = current.updated_at;
   const clientUpdatedAt = body.updatedAt;
-  if (clientUpdatedAt && serverUpdatedAt && clientUpdatedAt < serverUpdatedAt) {
+  // updatedAt is an opaque row-version token, not a device clock. Require the
+  // exact version the form opened; a freshly stamped client time must never
+  // make a stale restock look newer than a sale that committed in between.
+  if (clientUpdatedAt && String(clientUpdatedAt) !== String(serverUpdatedAt)) {
     return res.status(409).json({ error: 'This item was changed on another device. Your edit was not saved.', code: 'CONFLICT', row: mapProduct(current) });
   }
   const name = body.name !== undefined ? text(body.name, 150) : current.name;
@@ -2172,15 +2181,18 @@ app.put('/api/products/:id', asHandler(async (req, res) => {
   const nowIso = new Date().toISOString();
   const stockQty = qty3(rawStock);
   const lowStockThreshold = qty3(rawThreshold) || 5;
-  await sql`UPDATE products SET name=${name},category=${category},cost=${body.cost !== undefined ? num(body.cost) : current.cost},price=${body.price !== undefined ? num(body.price) : current.price},stockQty=${stockQty},lowStockThreshold=${lowStockThreshold},supplierId=${body.supplierId !== undefined ? body.supplierId || null : current.supplierid},isService=${body.isService !== undefined ? !!body.isService : !!current.isservice},saleUnit=${body.saleUnit !== undefined ? body.saleUnit || null : current.saleunit || null},imei=${identity.imei},barcode=${identity.barcode},expirydate=${expiryRaw || null},imageUrl=${imageUrl},variants=${body.variants !== undefined ? (body.variants ? JSON.stringify(body.variants) : null) : current.variants},recipe=${body.recipe !== undefined ? (body.recipe ? JSON.stringify(body.recipe) : null) : current.recipe},updated_at=${nowIso},deleted=false,barcode_normalized=${identity.barcode},imei_normalized=${identity.imei} WHERE id=${req.params.id}`;
+  const updatedRows = await sql`UPDATE products SET name=${name},category=${category},cost=${body.cost !== undefined ? num(body.cost) : current.cost},price=${body.price !== undefined ? num(body.price) : current.price},stockQty=${stockQty},lowStockThreshold=${lowStockThreshold},supplierId=${body.supplierId !== undefined ? body.supplierId || null : current.supplierid},isService=${body.isService !== undefined ? !!body.isService : !!current.isservice},saleUnit=${body.saleUnit !== undefined ? body.saleUnit || null : current.saleunit || null},imei=${identity.imei},barcode=${identity.barcode},expirydate=${expiryRaw || null},imageUrl=${imageUrl},variants=${body.variants !== undefined ? (body.variants ? JSON.stringify(body.variants) : null) : current.variants},recipe=${body.recipe !== undefined ? (body.recipe ? JSON.stringify(body.recipe) : null) : current.recipe},updated_at=${nowIso},deleted=false,barcode_normalized=${identity.barcode},imei_normalized=${identity.imei} WHERE id=${req.params.id} AND updated_at=${serverUpdatedAt} RETURNING *`;
+  if (!updatedRows.length) {
+    const latest = await sql`SELECT * FROM products WHERE id=${req.params.id}`;
+    return res.status(409).json({ error: 'This item was changed on another device. Your edit was not saved.', code: 'CONFLICT', row: latest[0] ? mapProduct(latest[0]) : null });
+  }
   const isService = body.isService !== undefined ? !!body.isService : !!current.isservice;
   if (!isService) {
     const prev = Number(current.stockqty || 0);
     if (stockQty !== prev) await logStockMovement(sql, { productId: req.params.id, productName: name, delta: stockQty - prev, type: 'adjust', qtyAfter: stockQty, note: `Stock edited ${prev} -> ${stockQty}` });
   }
   await audit('product.update', `${name} (${req.params.id})`, await requestActor(req), { barcode: identity.barcode, imei: identity.imei }, req.id);
-  const updated = await sql`SELECT * FROM products WHERE id=${req.params.id}`;
-  res.json(mapProduct(updated[0]));
+  res.json(mapProduct(updatedRows[0]));
 }));
 
 // Soft delete (tombstone): an offline UPDATE from another device un-deletes the
@@ -2281,8 +2293,10 @@ app.get('/api/sales', asHandler(async (req, res) => {
   const countRows = await sql.query(`SELECT COUNT(*)::int AS total FROM sales${where}`, params);
   const rows = await sql.query(
     `SELECT * FROM sales${where} ORDER BY timestamp DESC LIMIT ${effLimit} OFFSET ${effOffset}`, params);
+  const paymentRows = await sql`SELECT saleid, amount FROM credit_payments WHERE saleid IS NOT NULL`;
+  const balances = creditBalanceMap(paymentRows);
   res.set('X-Total-Count', String(countRows[0]?.total || 0));
-  res.json(rows.map(mapSale));
+  res.json(rows.map((row) => withCreditBalance(mapSale(row), balances)));
 }));
 
 app.post('/api/sales', asHandler(async (req, res) => {
@@ -2453,7 +2467,7 @@ app.post('/api/sales', asHandler(async (req, res) => {
       pushToSheet('sale', { id: saleId, orderNumber, timestamp: serverNow, items, subtotal: totals.subtotal, tax: serverTax, total: totals.total, paymentMethod: payment.paymentMethod, discount: totals.discount || null, staffName: staffName || null, branch }).catch(() => {});
       maybeAutoBackup().catch(() => {});
       readEfrisConfig().then((cfg) => { if (cfg.enabled && cfg.autoIssue && cfg.mode !== 'off') issueEfrisForSale(saleId).catch(() => {}); }).catch(() => {});
-      return res.json(saved);
+      return res.json({ ...saved, stock: result.stock || [] });
     } catch (err) {
       const isOrderNumberCollision = /ordernumber|idx_sales_ordernumber/i.test(String(err?.message));
       if (isOrderNumberCollision && attempt < 7) {
@@ -2750,55 +2764,82 @@ app.post('/api/sale-change-requests/:id/reject', requireManager, asHandler(async
   res.json(mapSaleChangeRequest(updated[0]));
 }));
 
-// === RECONCILE API — checks for sales/sync discrepancies ===
+// === RECONCILE API — read-only integrity diagnostics ===
+// The old fixer compared Σ lineTotal directly with total, omitting the order
+// discount. It therefore flagged valid discounted sales and could inflate them.
+// It also clamped negative stock without explaining the oversell. Until a
+// transactional, closed-day-aware restatement workflow exists, repair is
+// deliberately refused and the full preview is returned instead.
 app.post('/api/reconcile', (req, res, next) => {
   const fix = req.query?.fix;
   if (fix === '1' || fix === 'true') return requireManager(req, res, next);
   next();
 }, asHandler(async (req, res) => {
-  const { fix } = req.query;
-  const shouldFix = fix === '1' || fix === 'true';
-  const salesRows = await sql`SELECT id, total, items FROM sales`;
-  let totalMismatches = 0;
-  let totalFixes = 0;
-  for (const r of salesRows) {
-    let items = [];
-    try { items = JSON.parse(r.items); } catch {}
-    const calc = items.reduce((a, it) => a + (it.lineTotal || it.qty * it.unitPrice || 0), 0);
-    if (Math.abs((r.total || 0) - calc) > 0.01) {
-      totalMismatches++;
-      if (shouldFix) {
-        await sql`UPDATE sales SET total=${calc} WHERE id=${r.id}`;
-        totalFixes++;
-      }
-    }
+  const shouldFix = req.query?.fix === '1' || req.query?.fix === 'true';
+  if (shouldFix) {
+    await audit('reconcile.repair_refused', 'Automatic repair refused: reviewed transactional restatement required');
+    return res.status(409).json({
+      success: false,
+      code: 'REPAIR_NOT_SAFE',
+      error: 'Automatic repair is disabled. Review the affected orders first; totals, split payments, stock and closed days must be corrected together.',
+    });
   }
+  const salesRows = await sql`SELECT id, ordernumber, timestamp, subtotal, discount, total, items, split, paymentmethod, refunded, voided FROM sales`;
+  const mismatches = salesRows.map((row) => {
+    const check = inspectSaleIntegrity(row);
+    return {
+      id: row.id,
+      orderNumber: row.ordernumber,
+      timestamp: row.timestamp,
+      paymentMethod: row.paymentmethod,
+      refunded: !!row.refunded,
+      voided: !!row.voided,
+      ...check,
+      difference: roundMoney((Number(row.total) || 0) - check.expectedTotal),
+    };
+  }).filter((row) => !row.ok);
   const negStock = await sql`SELECT id, name, stockqty FROM products WHERE stockqty < 0 AND deleted = false`;
-  let negFixed = 0;
-  if (shouldFix && negStock.length) {
-    for (const p of negStock) {
-      await sql`UPDATE products SET stockqty=0 WHERE id=${p.id}`;
-      await logStockMovement(sql, { productId: p.id, productName: p.name, delta: -(p.stockqty), type: 'adjust', qtyAfter: 0, note: 'Reconcile: clamped negative stock' });
-      negFixed++;
-    }
-  }
   const dupOrderNumbers = await sql`SELECT ordernumber, count(*)::int AS c FROM sales GROUP BY ordernumber HAVING count(*) > 1`;
-  await audit('reconcile', `Checked ${salesRows.length} sales: ${totalMismatches} total mismatches${shouldFix ? ` (${totalFixes} fixed)` : ''}, ${negStock.length} negative stock${shouldFix ? ` (${negFixed} fixed)` : ''}, ${dupOrderNumbers.length} dup orderNumbers`);
-  res.json({ salesChecked: salesRows.length, totalMismatches, totalFixes, negativeStock: negStock.map(p => ({ id: p.id, name: p.name, qty: p.stockqty })), negativeFixed: negFixed, dupOrderNumbers });
+  const totalMismatches = mismatches.filter((row) => row.issues.includes('TOTAL_MISMATCH')).length;
+  await audit('reconcile', `Checked ${salesRows.length} sales: ${mismatches.length} integrity issue(s), ${totalMismatches} total mismatch(es), ${negStock.length} negative stock, ${dupOrderNumbers.length} dup orderNumbers`);
+  res.json({
+    salesChecked: salesRows.length,
+    totalMismatches,
+    integrityIssues: mismatches.length,
+    mismatches,
+    negativeStock: negStock.map(p => ({ id: p.id, name: p.name, qty: p.stockqty })),
+    dupOrderNumbers,
+    repairAvailable: false,
+  });
 }));
 
 app.get('/api/reconcile', asHandler(async (req, res) => {
-  const salesRows = await sql`SELECT id, total, items FROM sales`;
-  let mismatches = 0;
-  for (const r of salesRows) {
-    let items = [];
-    try { items = JSON.parse(r.items); } catch {}
-    const calc = items.reduce((a, it) => a + (it.lineTotal || 0), 0);
-    if (Math.abs((r.total || 0) - calc) > 0.01) mismatches++;
-  }
+  const salesRows = await sql`SELECT id, ordernumber, timestamp, subtotal, discount, total, items, split, paymentmethod, refunded, voided FROM sales`;
+  const mismatches = salesRows.map((row) => {
+    const check = inspectSaleIntegrity(row);
+    return {
+      id: row.id,
+      orderNumber: row.ordernumber,
+      timestamp: row.timestamp,
+      paymentMethod: row.paymentmethod,
+      refunded: !!row.refunded,
+      voided: !!row.voided,
+      ...check,
+      difference: roundMoney((Number(row.total) || 0) - check.expectedTotal),
+    };
+  }).filter((row) => !row.ok);
   const negStock = await sql`SELECT id, name, stockqty FROM products WHERE stockqty < 0 AND deleted = false`;
   const dupOrderNumbers = await sql`SELECT ordernumber, count(*)::int AS c FROM sales GROUP BY ordernumber HAVING count(*) > 1`;
-  res.json({ salesChecked: salesRows.length, totalMismatches: mismatches, negativeStock: negStock.map(p => ({ id: p.id, name: p.name, qty: p.stockqty })), dupOrderNumbers });
+  const totalMismatches = mismatches.filter((row) => row.issues.includes('TOTAL_MISMATCH')).length;
+  res.json({
+    salesChecked: salesRows.length,
+    totalMismatches,
+    integrityIssues: mismatches.length,
+    mismatches,
+    negativeStock: negStock.map(p => ({ id: p.id, name: p.name, qty: p.stockqty })),
+    dupOrderNumbers,
+    repairAvailable: false,
+  });
 }));
 
 function closeDateBounds(value) {
@@ -5315,7 +5356,8 @@ app.post('/api/close-summaries', asHandler(async (req, res) => {
     const existing = await sql`SELECT * FROM close_summaries WHERE client_write_id=${clientWriteId}`;
     if (existing.length) return res.json({ duplicate: true, summary: mapCloseSummary(existing[0]) });
   }
-  const prior = await sql`SELECT * FROM close_summaries WHERE business_date=${businessDate.value} AND recipient_role=${recipientRole} AND channel=${channel} AND delivery_status <> 'voided' LIMIT 1`;
+  const branch = text(body.branch, 80) || '';
+  const prior = await sql`SELECT * FROM close_summaries WHERE business_date=${businessDate.value} AND branch=${branch} AND recipient_role=${recipientRole} AND channel=${channel} AND delivery_status <> 'voided' LIMIT 1`;
   if (prior.length) return res.json({ duplicate: true, summary: mapCloseSummary(prior[0]) });
   const id = String(body.id || `cs-${randomUUID()}`).slice(0, 160);
   const at = new Date().toISOString();
@@ -5323,7 +5365,7 @@ app.post('/api/close-summaries', asHandler(async (req, res) => {
   const bodyText = text(body.body, 4000);
   if (!headline || !bodyText) return res.status(400).json({ error: 'A close summary needs a headline and a body', code: 'SUMMARY_EMPTY' });
   const inserted = await sql`INSERT INTO close_summaries (id,business_date,branch,recipient_id,recipient_name,recipient_role,channel,delivery_status,headline,body,totals,sent_by,sent_by_name,delivered_at,client_write_id,metadata,created_at,updated_at)
-    VALUES (${id},${businessDate.value},${text(body.branch, 80)},${text(body.recipientId, 160) || null},${text(body.recipientName, 80) || ''},${recipientRole},${channel},'pending',${headline},${bodyText},${structuredMetadata(body.totals) || '{}'},${actor.id},${actor.name},${at},${clientWriteId},${structuredMetadata({ requestId: req.id, actor, channel, recipientRole })},${at},${at})
+    VALUES (${id},${businessDate.value},${branch},${text(body.recipientId, 160) || null},${text(body.recipientName, 80) || ''},${recipientRole},${channel},'pending',${headline},${bodyText},${structuredMetadata(body.totals) || '{}'},${actor.id},${actor.name},${at},${clientWriteId},${structuredMetadata({ requestId: req.id, actor, channel, recipientRole, location: text(body.location, 80) || '' })},${at},${at})
     ON CONFLICT (client_write_id) WHERE client_write_id IS NOT NULL DO NOTHING RETURNING *`;
   if (!inserted.length) {
     const existing = clientWriteId ? await sql`SELECT * FROM close_summaries WHERE client_write_id=${clientWriteId}` : [];
@@ -5449,9 +5491,11 @@ app.get('/api/boot', asHandler(async (req, res) => {
       (SELECT COUNT(*)::int FROM expenses) AS expenses_total`,
   ]);
 
+  const saleBalances = creditBalanceMap(creditPayments);
+  const salesWithBalances = sales.map((sale) => withCreditBalance(sale, saleBalances));
   maybeAutoBackup().catch(() => {});
   res.json({
-    products, suppliers, supplierPrices, sales, expenses,
+    products, suppliers, supplierPrices, sales: salesWithBalances, expenses,
     creditPayments: bootIsManager ? creditPayments : [],
     creditEats,
     productionRegisters, wastageLogs,
@@ -6926,6 +6970,23 @@ function mapSaleEvent(r) {
     metadata: parseJson(r.metadata, {}),
     createdAt: r.created_at,
   };
+}
+
+function creditBalanceMap(payments = []) {
+  const totals = new Map();
+  for (const payment of payments) {
+    const saleId = payment.saleId || payment.saleid || payment.sale_id;
+    const amount = Number(payment.amount || 0);
+    if (!saleId || !Number.isFinite(amount) || amount <= 0) continue;
+    totals.set(saleId, (totals.get(saleId) || 0) + amount);
+  }
+  return totals;
+}
+
+function withCreditBalance(sale, balances) {
+  if (sale.paymentMethod !== 'Credit / Book') return sale;
+  const paidAmount = Math.min(Number(sale.total) || 0, Math.max(0, balances.get(sale.id) || 0));
+  return { ...sale, paidAmount, outstandingAmount: Math.max(0, (Number(sale.total) || 0) - paidAmount) };
 }
 
 function mapSale(r) {

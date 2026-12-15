@@ -732,7 +732,7 @@ test('a failed outbox snapshot can never leave a read hanging', () => {
 // "AbortController is not defined" and a denied clipboard write.
 test('live sync degrades instead of throwing on a browser without AbortController', () => {
   const app = read('src/App.tsx');
-  const sse = app.match(/\/\/ SSE instant sync[\s\S]*?\n  \}, \[authState, applyBootData\]\);/)?.[0] || '';
+  const sse = app.match(/\/\/ SSE instant sync[\s\S]*?\n  \}, \[authState, loadBootData\]\);/)?.[0] || '';
   // The controller used to be constructed OUTSIDE the try, so the whole stream
   // died in an unhandled rejection on older Android WebViews.
   assert.match(sse, /const hasAbort = typeof AbortController !== 'undefined'/);

@@ -48,6 +48,9 @@ export interface ServiceSaleInput {
   /** The job this settles. Makes the sale id stable, so a retry of the same
    *  handover is recognised as the same sale instead of ringing it twice. */
   key?: string;
+  /** Deposit, top-up and balance are different money movements even when two
+   *  amounts happen to be equal. The stage keeps their idempotency keys apart. */
+  stage?: 'deposit' | 'topup' | 'balance' | 'payment';
 }
 
 // One service money movement = one real sale row (deposit at intake, balance
@@ -66,7 +69,7 @@ export async function ringServiceSale(input: ServiceSaleInput): Promise<SaleSave
   // Derived, not random. The status save happens AFTER this, and when it failed
   // the app said "retry Deliver" -- which rang the money a second time. A
   // deterministic id makes the retry the same sale rather than a new one.
-  const stable = `svc-${(input.key || input.productId || 'service')}-${amount}`.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 120);
+  const stable = `svc-${input.stage || 'payment'}-${(input.key || input.productId || 'service')}-${amount}`.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 120);
   const written = await input.onAddSale({
     id: stable,
     orderNumber,

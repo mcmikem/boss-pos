@@ -142,6 +142,7 @@ export default function RepairJobs({ triggerToast, onAddSale, staffName, tillBra
               customerName: updated.customerName,
               unitCost: updated.partsCost || 0,
               key: updated.id,
+              stage: 'topup',
             });
               } catch {
             triggerToast('The balance was not recorded, so the job is still open', 'error');
@@ -163,6 +164,8 @@ export default function RepairJobs({ triggerToast, onAddSale, staffName, tillBra
               amount: created.deposit, method: 'Cash',
               customerName: created.customerName,
               unitCost: created.partsCost || 0,
+              key: created.id,
+              stage: 'deposit',
             });
               } catch {
             triggerToast('The balance was not recorded, so the job is still open', 'error');
@@ -208,6 +211,8 @@ export default function RepairJobs({ triggerToast, onAddSale, staffName, tillBra
           amount: balance, method,
           customerName: j.customerName,
           unitCost: Math.max(0, (j.partsCost || 0) - (j.deposit || 0)),
+          key: j.id,
+          stage: 'balance',
         });
       } catch {
         triggerToast('The balance was not recorded, so the job is still open', 'error');

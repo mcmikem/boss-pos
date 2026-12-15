@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import type { Sale, CreditPayment, CreditEat } from '../types';
 import { X, Check, AlertCircle } from 'lucide-react';
+import { isLiveSale } from '../utils/saleStatus';
 
 interface CreditsLedgerProps {
   sales: Sale[];
@@ -47,9 +48,13 @@ export default function CreditsLedger({
     });
 
     const saleRecs: UnifiedRecord[] = sales
-      .filter(s => s.paymentMethod === 'Credit / Book' && s.customerName)
+      .filter(s => isLiveSale(s) && s.paymentMethod === 'Credit / Book' && s.customerName)
       .map(s => {
-        const paid = creditTotals[s.id] || 0;
+        // Non-manager boots intentionally omit raw payment rows. The server's
+        // seller-safe balance is authoritative; local rows only add a queued
+        // collection the server has not confirmed yet. Max prevents double
+        // counting when both contain the same payment.
+        const paid = Math.max(Number(s.paidAmount) || 0, creditTotals[s.id] || 0);
         return {
           key: `sale:${s.id}`,
           kind: 'sale' as const,

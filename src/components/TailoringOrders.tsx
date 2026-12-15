@@ -188,7 +188,7 @@ export default function TailoringOrders({ triggerToast, onAddSale, staffName, ti
         // Deposit topped up on edit = fresh cash — ring the difference.
         const topUp = Math.round((order.depositPaid || 0) - (existing?.depositPaid || 0));
         if (topUp > 0 && onAddSale) {
-          await ringTailoringSale(updated, topUp, 'Cash');
+          await ringTailoringSale(updated, topUp, 'Cash', 'topup');
           triggerToast(`Top-up ${fmt(topUp)} rung as a cash sale`, 'success');
         } else {
           triggerToast('Order updated', 'success');
@@ -199,7 +199,7 @@ export default function TailoringOrders({ triggerToast, onAddSale, staffName, ti
         // Deposit is cash in hand TODAY — ring it now or it never reaches
         // Reports. The handover balance rings separately at delivery.
         if (deposit > 0 && onAddSale) {
-          await ringTailoringSale(created, Math.min(deposit, total), 'Cash');
+          await ringTailoringSale(created, Math.min(deposit, total), 'Cash', 'deposit');
           triggerToast(`Deposit ${fmt(deposit)} rung as a cash sale`, 'success');
         } else {
           triggerToast('Order created', 'success');
@@ -216,7 +216,7 @@ export default function TailoringOrders({ triggerToast, onAddSale, staffName, ti
   /** True when the money was actually recorded. ringServiceSale throws on a
    *  refusal, so a false here is only the "no sale handler" case — but either
    *  way the caller must not mark a kaftan delivered. */
-  async function ringTailoringSale(order: TailoringOrder, amount: number, method: Sale['paymentMethod']): Promise<boolean> {
+  async function ringTailoringSale(order: TailoringOrder, amount: number, method: Sale['paymentMethod'], stage: 'deposit' | 'topup' | 'balance'): Promise<boolean> {
     if (!onAddSale) return false;
     await ringServiceSale({
       onAddSale, staffName, tillBranch,
@@ -226,6 +226,7 @@ export default function TailoringOrders({ triggerToast, onAddSale, staffName, ti
       customerName: order.customerName,
       unitCost: tailorMaterialsCost(order),
       key: order.id,
+      stage,
     });
     return true;
   }
@@ -261,7 +262,7 @@ export default function TailoringOrders({ triggerToast, onAddSale, staffName, ti
       // A refused handover must not mark the kaftan delivered: the work is gone
       // and the books never saw the money.
       try {
-        const rung = await ringTailoringSale(order, balance, method);
+        const rung = await ringTailoringSale(order, balance, method, 'balance');
         if (!rung) {
           triggerToast('The balance was not recorded, so the order stays open', 'error');
           return;

@@ -586,6 +586,7 @@ export default function Sales({
   const [showCustomers, setShowCustomers] = useState(false);
   const [removeConfirmId, setRemoveConfirmId] = useState<string | null>(null);
   const [checkoutState, setCheckoutState] = useState<'idle' | 'saving' | 'queued' | 'saved' | 'error'>('idle');
+  const checkoutStartedRef = useRef(false);
   const [pendingRecovery, setPendingRecovery] = useState<Sale | null>(() => loadPendingSale());
   // A batch that costs more than the set-aside ingredient money has to say
   // WHERE the extra came from. That question is now asked inside the batch form
@@ -600,7 +601,7 @@ export default function Sales({
   };
   useEffect(() => {
     let active = true;
-    void loadPendingSaleAsync(pendingScope).then((sale) => { if (active && sale) setPendingRecovery(sale); }).catch(() => {});
+    void loadPendingSaleAsync(pendingScope).then((sale) => { if (active && !checkoutStartedRef.current && sale) setPendingRecovery(sale); }).catch(() => {});
     return () => { active = false; };
   }, [pendingScope]);
   const [checkoutDraftHydrated, setCheckoutDraftHydrated] = useState(false);
@@ -620,7 +621,7 @@ export default function Sales({
     setSplitLeg2Method('MTN MoMo');
     void loadActiveCheckoutDraft(effectiveDraftScope).then((record) => {
       if (!active) return;
-      if (record && !checkoutDraftTouched.current) {
+      if (record && !checkoutStartedRef.current && !checkoutDraftTouched.current) {
         setPaymentMethod(record.paymentMethod);
         setCustomerName(record.customerName);
         setDiscount(record.discount);
@@ -1122,24 +1123,27 @@ export default function Sales({
     setRemoveConfirmId(null);
   };
 
-  const subtotal = cart.reduce((acc, item) => acc + item.lineTotal, 0);
-  const discountNum = discountType === 'percent'
+  const roundUgx = (value: number) => Math.round((Number(value) || 0) + Number.EPSILON);
+  const subtotal = roundUgx(cart.reduce((acc, item) => acc + item.lineTotal, 0));
+  const discountNum = roundUgx(discountType === 'percent'
     ? Math.min(parseFloat(discount) || 0, 100) / 100 * subtotal
-    : Math.min(Math.max(0, parseFloat(discount) || 0), subtotal);
+    : Math.min(Math.max(0, parseFloat(discount) || 0), subtotal));
   const total = Math.max(0, subtotal - discountNum);
   // Credit without a name is money given to nobody — block it everywhere
   // (buttons + F2 + confirm modal) until the collector is named.
   const creditNameless = paymentMethod === 'Credit / Book' && customerName.trim() === '';
   // Split tender: leg 1 typed, leg 2 = remainder. Both legs must be positive
   // and different methods (same-method twice is just one payment).
-  const splitLeg1 = Math.round(parseFloat(splitLeg1Amount) || 0);
-  const splitLeg2 = Math.round(total - splitLeg1);
+  const splitLeg1 = roundUgx(parseFloat(splitLeg1Amount) || 0);
+  const splitLeg2 = roundUgx(total - splitLeg1);
   const splitValid = paymentMethod !== 'Split' || (
     total > 0 && splitLeg1 > 0 && splitLeg2 > 0 && splitLeg1Method !== splitLeg2Method
   );
-  const isDisabled = cart.length === 0 || creditNameless || !splitValid || (paymentMethod === 'Cash' && customCashReceived !== '' && parseFloat(customCashReceived) < total);
+  const isDisabled = cart.length === 0 || !cartDraftReady || !checkoutDraftHydrated || creditNameless || !splitValid || (paymentMethod === 'Cash' && customCashReceived !== '' && parseFloat(customCashReceived) < total);
   const disabledReason = cart.length === 0
     ? 'Cart is empty'
+    : !cartDraftReady || !checkoutDraftHydrated
+    ? 'Loading the saved cart — one moment'
     : creditNameless
     ? 'Add the customer name — credit needs someone to collect from'
     : !splitValid
@@ -1184,6 +1188,10 @@ export default function Sales({
 
   const requestCompleteSale = () => {
     if (isCompleting) return;
+    if (!cartDraftReady || !checkoutDraftHydrated) {
+      triggerToast('Loading the saved cart — one moment', 'info');
+      return;
+    }
     if (cart.length === 0) {
       playError();
       triggerToast('Add items to the cart first', 'error');
@@ -1201,6 +1209,15 @@ export default function Sales({
   };
 
   const handleCompleteSale = async (): Promise<ConfirmSaleResult> => {
+    if (!cartDraftReady || !checkoutDraftHydrated) {
+      triggerToast('Loading the saved cart — one moment', 'info');
+      return false;
+    }
+    // Any async draft/pending read that resolves after this point belongs to
+    // the previous checkout generation and must not repopulate the cart or
+    // show an "unfinished sale" banner while this save is in progress.
+    checkoutStartedRef.current = true;
+    checkoutDraftTouched.current = true;
     // Playable demo (#2): run the full checkout thrill, but save nothing —
     // the cart just clears with a success note instead of a real sale.
     if (demoMode) {
@@ -1243,10 +1260,10 @@ export default function Sales({
       return item;
     });
     const itemsToSell = clampedItems.filter(i => i.qty > 0);
-    const saleSubtotal = itemsToSell.reduce((acc, item) => acc + item.lineTotal, 0);
-    const saleDiscount = discountType === 'percent'
+    const saleSubtotal = roundUgx(itemsToSell.reduce((acc, item) => acc + item.lineTotal, 0));
+    const saleDiscount = roundUgx(discountType === 'percent'
       ? Math.min(parseFloat(discount) || 0, 100) / 100 * saleSubtotal
-      : Math.min(Math.max(0, parseFloat(discount) || 0), saleSubtotal);
+      : Math.min(Math.max(0, parseFloat(discount) || 0), saleSubtotal));
     const saleTotal = Math.max(0, saleSubtotal - saleDiscount);
     // Big-discount gate: above the manager-set line it needs a manager PIN.
     // Counts per-line haggles + the cart discount together.
@@ -1325,8 +1342,8 @@ export default function Sales({
     // different methods, and sum exactly to the total.
     let splitTenders: SplitTender[] | undefined;
     if (paymentMethod === 'Split') {
-      const a = Math.round(parseFloat(splitLeg1Amount) || 0);
-      const b = Math.round(saleTotal - a);
+      const a = roundUgx(parseFloat(splitLeg1Amount) || 0);
+      const b = roundUgx(saleTotal - a);
       if (!(saleTotal > 0 && a > 0 && b > 0 && splitLeg1Method !== splitLeg2Method)) {
         setCheckoutState('error');
         playError();
@@ -1380,7 +1397,7 @@ export default function Sales({
     }
     if (saveResult?.status === 'failed') {
       setPendingRecovery(null);
-      clearPending();
+      await clearPending();
       setCart(clampedItems);
       setCheckoutState('error');
       playError();
@@ -1389,7 +1406,7 @@ export default function Sales({
     }
     const saveStatus: 'saved' | 'queued' = saveResult?.status === 'queued' ? 'queued' : 'saved';
     setPendingRecovery(null);
-    clearPending();
+    await clearPending();
     try {
       localStorage.setItem('boss_pos_last_sale', JSON.stringify(itemsToSell));
       setLastSaleItems(itemsToSell);
@@ -2005,7 +2022,7 @@ export default function Sales({
           </div>
         )}
 
-        {pendingRecovery && (
+        {pendingRecovery && !isCompleting && checkoutState !== 'saved' && checkoutState !== 'queued' && (
           <div className="flex items-center justify-between gap-2 bg-amber-950/30 border border-amber-700/40 rounded-xl px-4 py-2" role="alert">
             <p className="text-xs font-black text-amber-200 uppercase tracking-wider truncate">Unfinished sale found — review it</p>
             <div className="flex items-center gap-2 shrink-0">

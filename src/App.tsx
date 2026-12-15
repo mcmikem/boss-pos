@@ -7,7 +7,7 @@ import {
 import type { ComponentType } from 'react';
 import { Store, Users, Database, ChevronDown } from 'lucide-react';
 import { Product, Sale, Expense, Supplier, SupplierPrice, StaffMember, SaleItem, AppTheme, StoreSettings, CreditPayment, CreditEat, ProductionRegister, WastageLog, MomoTransfer, EfrisConfig, SaleSaveResult } from './types';
-import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, type BootData, type HandoverSummary, type CloseSummary, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus } from './api';
+import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, getStaffToken, peekOutbox, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, type BootData, type HandoverSummary, type CloseSummary, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus, type ReconcileResult } from './api';
 import { enrichProductsWithIcons } from './data/icons';
 import { saveProducts, loadProducts, clearProductsCache } from './utils/cache';
 import { checkoutDraftScopeKey, readCheckoutDraftSync, loadActiveCheckoutDraft, saveActiveCheckoutDraft, clearActiveCheckoutDraft, type CheckoutDraftScope } from './utils/checkoutDraft';
@@ -21,13 +21,15 @@ import { FEATURES, isOn, type FeatureKey } from './utils/features';
 import { downloadBlob } from './utils/download';
 import { computeKeptItems, scaleKept } from './utils/returns';
 import { holdPendingCreditEats, holdPendingCreditPayments } from './utils/creditHold';
+import { holdPendingProducts, holdPendingSales } from './utils/pendingWrites';
 import type { CustomerProfile } from './utils/customers';
 import { loadCustomers } from './utils/customers';
 import { isPastClose, middayStamp, todayLocalKey } from './utils/dates';
 import { readSyncReview, clearSyncReview, buildReconnectReport, type SyncReviewItem } from './utils/syncReview';
 import { salesCsv, productsCsv, creditCsv } from './utils/csv';
 import { reconcileCartPrices } from './utils/cart';
-import { printDailyClose, closeTotals, buildCloseSummary } from './utils/dailyClose';
+import { printDailyClose, closeTotals, buildCloseSummary, departmentCreditTotals, awaitingHandoverFor } from './utils/dailyClose';
+import type { CloseSummaryDepartment } from './utils/closeSummary';
 import { buildCloseSummaryPayload, closeSummaryClientWriteId } from './utils/closeSummary';
 import { readClientErrorLog, supportSummary, type ClientErrorRecord } from './utils/sentry';
 import { copyText } from './utils/copy';
@@ -873,7 +875,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const [installDismissed, setInstallDismissed] = useState<boolean>(() => {
     try { return localStorage.getItem('boss_pos_install_dismissed') === '1'; } catch { return false; }
   });
-  const [reconcileResult, setReconcileResult] = useState<{ salesChecked: number; totalMismatches: number; negativeStock: { id: string; name: string; qty: number }[] } | null>(null);
+  const [reconcileResult, setReconcileResult] = useState<ReconcileResult | null>(null);
 
   const readyRef = useRef(false);
 
@@ -912,6 +914,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const lastSentSettingsRef = useRef<string>('');
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  // Every local write advances this revision. A boot request captures the
+  // revision it started under; if a write lands before the response arrives,
+  // that response is stale and must never replace the acknowledged UI state.
+  const dataWriteRevisionRef = useRef(0);
+  const bootRequestSeqRef = useRef(0);
+  const markDataChanged = useCallback(() => { dataWriteRevisionRef.current += 1; }, []);
   const applyBootData = useCallback((d: BootData) => {
     // Settings revert guard: if the user tapped theme/language/etc. locally
     // and the PUT hasn't landed yet, a background boot-pull must NOT overwrite
@@ -922,13 +930,16 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       settingsDirty = lastSentSettingsRef.current !== '' &&
         serializeSettings(settingsRef.current) !== lastSentSettingsRef.current;
     } catch { settingsDirty = false; }
-    if (!settingsDirty) {
+    const queued = peekOutbox();
+    const settingsPending = queued.some((entry) => entry.path === '/api/settings' && entry.status !== 'synced' && entry.status !== 'failed');
+    if (!settingsDirty && !settingsPending) {
       setSettings(d.settings);
       try { lastSentSettingsRef.current = serializeSettings(d.settings); } catch {}
       if (d.settings.categories && Array.isArray(d.settings.categories) && d.settings.categories.length > 0) setCategories(ensureDrinks(d.settings.categories));
       if (d.settings.expenseCategories && Array.isArray(d.settings.expenseCategories) && d.settings.expenseCategories.length > 0) setExpenseCategories(d.settings.expenseCategories);
     }
-    const enriched = enrichProductsWithIcons(d.products);
+    const mergedProducts = holdPendingProducts(d.products, queued);
+    const enriched = enrichProductsWithIcons(mergedProducts);
     setProducts(enriched);
     saveProducts(enriched);
     setSuppliers(d.suppliers);
@@ -937,9 +948,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     setStaffLoaded(true);
     try {
       const tomb = readDeletedSales();
-      setSales((d.sales || []).filter(s => !tomb.has(s.id)));
+      setSales(holdPendingSales(d.sales, queued).filter(s => !tomb.has(s.id)));
     } catch {
-      setSales(d.sales);
+      setSales(holdPendingSales(d.sales, queued));
     }
     try {
       const tomb = readDeletedExpenses();
@@ -969,11 +980,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     }
     if (!hidden.includes('creditPayments')) primeCache('/api/credit-payments', d.creditPayments || []);
     // Warm per-endpoint caches so later reads (and offline reloads) hit cache.
-    primeCache('/api/products', d.products);
+    primeCache('/api/products', mergedProducts);
     primeCache('/api/suppliers', d.suppliers);
     primeCache('/api/supplier-prices', d.supplierPrices || []);
     primeCache('/api/staff', d.staff || []);
-    primeCache('/api/sales', d.sales);
+    primeCache('/api/sales', holdPendingSales(d.sales, queued));
     primeCache('/api/expenses', d.expenses);
     primeCache('/api/credit-eats', d.creditEats);
     primeCache('/api/customers', d.customers || []);
@@ -982,6 +993,18 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     primeCache('/api/settings', d.settings);
     setLastSyncedAt(Date.now());
   }, []);
+
+  // Only the newest boot request may paint. A request that started before a
+  // local write is discarded even if it resolves last; otherwise an old boot
+  // can remove a just-saved sale or restore pre-sale stock.
+  const loadBootData = useCallback(async (): Promise<BootData | null> => {
+    const request = ++bootRequestSeqRef.current;
+    const revision = dataWriteRevisionRef.current;
+    const d = await bootApi.get();
+    if (request !== bootRequestSeqRef.current || revision !== dataWriteRevisionRef.current) return null;
+    applyBootData(d);
+    return d;
+  }, [applyBootData]);
 
   const fetchAllData = async () => {
     const cached = loadProducts();
@@ -992,7 +1015,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       setProducts(enrichProductsWithIcons(cached));
       setLoading(false);
       try {
-        applyBootData(await bootApi.get());
+        await loadBootData();
       } catch {
         // Cache stands; the periodic poll retries silently.
       }
@@ -1007,8 +1030,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     // 3G-friendly: one /api/boot round-trip. Fall back to individual endpoints
     // only if the batched call fails (older API or cold server).
     try {
-      applyBootData(await bootApi.get());
+      await loadBootData();
       setLoading(false);
+      // null means a newer write/request won the race; local state is already
+      // newer than this snapshot, so the legacy per-endpoint fallback must not
+      // overwrite it with an even older read.
       return;
     } catch {}
 
@@ -1195,8 +1221,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           const n = await flushOutbox();
           if (n > 0) triggerToast(`Synced ${n} offline change(s)`, 'success');
         }
-        const d = await bootApi.get();
-        applyBootData(d);
+        await loadBootData();
         await refreshOutboxState();
       } catch {} finally {
         busy = false;
@@ -1214,12 +1239,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('focus', onFocus);
     };
-  }, [authState, applyBootData, refreshOutboxState]);
+  }, [authState, loadBootData, refreshOutboxState]);
 
   // SSE instant sync — fetch streaming with Authorization header (no ?token= leak)
   useEffect(() => {
     if (authState !== 'ready') return;
-    const token = getAuthToken();
+    const token = getStaffToken() || getAuthToken();
     if (!token) return;
     let closed = false;
     let controller: AbortController | null = null;
@@ -1252,7 +1277,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             if (part.includes('data:')) {
               // Debounce burst
               setTimeout(async () => {
-                try { const d = await bootApi.get(); applyBootData(d); } catch {}
+                try { await loadBootData(); } catch {}
               }, 300);
             }
           }
@@ -1267,7 +1292,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     // Belt and braces: nothing escaping this effect as an unhandled rejection.
     connect().catch(() => {});
     return () => { closed = true; try { controller?.abort(); } catch {} };
-  }, [authState, applyBootData]);
+  }, [authState, loadBootData]);
 
   // Handovers addressed to this staff member. Re-checked whenever the till
   // boots or the SSE stream reports activity, so a handover raised on another
@@ -2269,16 +2294,19 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const formatCurrency = (ugxVal: number) => formatUgx(ugxVal);
 
   const handleAddProduct = async (newProd: Product): Promise<boolean> => {
+    markDataChanged();
     const stamped = { ...newProd, updatedAt: new Date().toISOString() };
     const prodWithIcon = enrichProductsWithIcons([stamped])[0];
     setProducts(prev => [prodWithIcon, ...prev]);
     try {
       const saved = await productApi.create(stamped);
+      markDataChanged();
       if (saved?.updatedAt) {
         setProducts(prev => prev.map(p => p.id === saved.id ? { ...p, updatedAt: saved.updatedAt } : p));
       }
       return true;
     } catch (err) {
+      markDataChanged();
       setProducts(prev => prev.filter(p => p.id !== prodWithIcon.id));
       const e = err as { code?: string; message?: string };
       const why = e?.code === 'MANAGER_REQUIRED'
@@ -2300,6 +2328,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   // Resolves with the CANONICAL product: the caller's cart line must carry an
   // id the server knows, or the sale is refused as an unknown product.
   const handleSaveCustomProduct = async (custom: Product): Promise<Product> => {
+    markDataChanged();
     const existing = products.find(p => p.name.trim().toLowerCase() === custom.name.trim().toLowerCase() && p.category === custom.category);
     if (existing) {
       triggerToast(`${existing.name} is already in ${custom.category || 'the library'} — selling the saved one`, 'info');
@@ -2315,11 +2344,13 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     setProducts(prev => [prodWithIcon, ...prev]);
     try {
       const saved = await productApi.create(stamped);
+      markDataChanged();
       if (saved?.updatedAt) {
         setProducts(prev => prev.map(p => p.id === saved.id ? { ...p, updatedAt: saved.updatedAt } : p));
       }
       return { ...prodWithIcon, ...(saved || {}) };
     } catch {
+      markDataChanged();
       setProducts(prev => prev.filter(p => p.id !== prodWithIcon.id));
       triggerToast('Could not save item to the library right now', 'info');
       throw new Error('CUSTOM_PRODUCT_SAVE_FAILED');
@@ -2329,18 +2360,25 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const handleUpdateProduct = async (updatedProd: Product): Promise<boolean> => {
     const prev = products.find(p => p.id === updatedProd.id);
     if (prev && prev.price !== updatedProd.price) logPriceChange(prev.id, prev.name, prev.price, updatedProd.price);
-    const stamped = { ...updatedProd, updatedAt: new Date().toISOString() };
+    markDataChanged();
+    // Keep the version token from the row the form opened. Stamping a fresh
+    // client time here defeated the server conflict check and let a stale
+    // restock overwrite a newer sale's stock deduction.
+    const stamped = { ...updatedProd, updatedAt: updatedProd.updatedAt || prev?.updatedAt || new Date().toISOString() };
     setProducts(list => list.map(p => p.id === stamped.id ? stamped : p));
     try {
       const saved = await productApi.update(stamped);
-      if (saved?.updatedAt) {
-        setProducts(list => list.map(p => p.id === saved.id ? { ...p, updatedAt: saved.updatedAt } : p));
-      }
+      markDataChanged();
+      setProducts(list => list.map(p => p.id === saved.id ? { ...p, ...saved } : p));
     } catch (err) {
+      markDataChanged();
       if (err instanceof ApiError && err.code === 'CONFLICT') {
         // Another device saved a newer version. Pull the server copy so the
         // winner's row wins cleanly instead of silently keeping stale data.
-        triggerToast('This product was updated on another device — loading the latest version. Your edit was not saved.', 'error');
+        const stockChanged = !!prev && prev.stockQty !== stamped.stockQty;
+        triggerToast(stockChanged
+          ? 'Stock changed on another device — your stock adjustment was not saved. Close and reopen this item to review the latest quantity.'
+          : 'This product was updated on another device — loading the latest version. Your edit was not saved.', 'error');
         // Keep it on the shelf. It used to be DELETED from this till's
         // catalogue and only came back if the refetch succeeded -- so on a weak
         // connection the item became unsellable on this phone, for a product
@@ -2380,9 +2418,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   };
 
   const handleDeleteProduct = async (productId: string) => {
+    markDataChanged();
     const prev = products.find(p => p.id === productId);
     setProducts(prev => prev.filter(p => p.id !== productId));
-    try { await productApi.remove(productId); } catch {
+    try { await productApi.remove(productId); markDataChanged(); } catch {
+      markDataChanged();
       if (prev) setProducts(list => [prev, ...list]);
       triggerToast('Failed to delete product', 'error');
     }
@@ -2393,6 +2433,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     const inflight = inflightSales.current.get(newSale.id);
     if (inflight) return inflight;
     const run = (async (): Promise<SaleSaveResult> => {
+    markDataChanged();
     const alreadyKnown = sales.some(s => s.id === newSale.id);
     // Where each product stood before this sale decremented it. The rollback
     // restores these exact figures: the decrement clamps at zero, so adding the
@@ -2415,10 +2456,17 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     try {
       const result = await saleApi.createWithStatus(newSale);
       const savedSale = result.data;
+      markDataChanged();
       const mergedSale = { ...newSale, ...savedSale, id: newSale.id };
       setSales(prev => prev.some(s => s.id === newSale.id)
         ? prev.map(s => s.id === newSale.id ? mergedSale : s)
         : [mergedSale, ...prev]);
+      if (Array.isArray(savedSale.stock) && savedSale.stock.length) {
+        const committed = new Map(savedSale.stock.map((row) => [row.id, row.stockQty]));
+        setProducts(prev => prev.map((product) => committed.has(product.id)
+          ? { ...product, stockQty: committed.get(product.id)! }
+          : product));
+      }
       const fee = momoFeeFor(newSale.total, settings.momoFeePct, newSale.paymentMethod);
       if (fee > 0) {
         if (!expenseCategories.includes('MoMo Fees')) {
@@ -2437,6 +2485,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         sale: { ...newSale, ...savedSale, id: newSale.id },
       };
     } catch (err) {
+      markDataChanged();
       if (!alreadyKnown) {
         setSales(prev => prev.filter(s => s.id !== newSale.id));
         setProducts(prevProducts => prevProducts.map(prod => {
@@ -2716,6 +2765,8 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const handleCloseDayFinished = async (close: {
     businessDate: string;
     branch: string;
+    location?: string;
+    departments?: CloseSummaryDepartment[];
     cash: {
       collected: number;
       cashSales: number;
@@ -2732,13 +2783,20 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   }): Promise<{ id: string; body: string } | null> => {
     try {
       const dayTotals = closeTotals(close.businessDate, sales, expenses, creditPayments, creditEats);
-      const awaiting = momoTransfers
-        .filter(t => t.category === close.branch && t.receiptStatus === 'requested' && (t.createdAt || '').slice(0, 10) === close.businessDate)
-        .reduce((sum, t) => sum + (t.amount || 0), 0);
+      // A department close reports only that department's credit; a whole-shop
+      // close (empty branch) reports the shop-wide day totals.
+      const deptCredit = close.branch
+        ? departmentCreditTotals(close.businessDate, close.branch, sales, products, creditPayments, creditEats, momoTransfers)
+        : null;
+      const awaiting = close.branch
+        ? (deptCredit?.awaitingHandover ?? awaitingHandoverFor(close.businessDate, close.branch, momoTransfers))
+        : awaitingHandoverFor(close.businessDate, '', momoTransfers);
       const payload = buildCloseSummaryPayload({
         shopName: settings.shopName || 'My Shop',
         businessDate: close.businessDate,
         branch: close.branch,
+        location: close.location,
+        departments: close.departments,
         tookToday: close.cash.collected,
         cashSales: close.cash.cashSales,
         phoneSales: close.cash.phoneCollected || 0,
@@ -2749,8 +2807,8 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         unassigned: close.cash.unassigned,
         counted: close.cash.countedCash ?? null,
         variance: close.cash.variance ?? null,
-        creditGivenOut: dayTotals.credit,
-        creditCollectedBack: dayTotals.collectedCash,
+        creditGivenOut: deptCredit ? deptCredit.creditGivenOut : dayTotals.credit,
+        creditCollectedBack: deptCredit ? deptCredit.creditCollectedCash : dayTotals.collectedCash,
         awaitingHandover: awaiting,
         closedByName: close.closedByName || activeStaff?.name || staffName || '',
         ownerName: settings.ownerName || '',
@@ -5563,30 +5621,29 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   </div>
                 )}
                 <p className="text-[10px] font-black text-gold-brand uppercase tracking-widest pt-2">This device &amp; data</p>
-                <div className="flex gap-2">
+                <div>
                   <button onClick={async () => {
                     try {
                       const r = await reconcileApi.check();
                       setReconcileResult(r);
-                      if (r.totalMismatches===0 && r.negativeStock.length===0 && r.dupOrderNumbers.length===0) triggerToast(`Check OK: ${r.salesChecked} sales checked`, 'success');
-                      else triggerToast(`Found ${r.totalMismatches} total mismatches, ${r.negativeStock.length} negative stock`, 'error');
+                      const issueCount = r.integrityIssues ?? r.totalMismatches;
+                      if (issueCount === 0 && r.negativeStock.length === 0 && r.dupOrderNumbers.length === 0) triggerToast(`Check OK: ${r.salesChecked} sales checked`, 'success');
+                      else triggerToast(`Review ${issueCount} sale issue(s) and ${r.negativeStock.length} negative stock row(s)`, 'error');
                     } catch { triggerToast('Check failed — try again', 'error'); }
-                  }} className="flex-1 h-10 bg-zinc-900 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider hover:border-gold-brand/40">Check gaps</button>
-                  <button onClick={async () => {
-                    if (!(await confirmDialog({ title: 'Fix gaps', message: 'Fix totals & clamp negative stock? This writes to server.', confirmLabel: 'Fix', danger: true }))) return;
-                    try {
-                      const r = await reconcileApi.fix();
-                      setReconcileResult({ salesChecked: r.salesChecked, totalMismatches: r.totalMismatches, negativeStock: r.negativeStock });
-                      triggerToast(`Fixed ${r.totalFixes} totals, ${r.negativeFixed} stock`, 'success');
-                      fetchAllData();
-                    } catch { triggerToast('Fix failed — try again', 'error'); }
-                  }} className="flex-1 h-10 bg-emerald-950/30 border border-emerald-800/40 text-emerald-400 rounded-xl text-xs font-black uppercase tracking-wider hover:bg-emerald-950/50">Fix gaps</button>
+                  }} className="w-full h-10 bg-zinc-900 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider hover:border-gold-brand/40">Check gaps (read only)</button>
+                  <p className="text-[10px] text-zinc-500 font-bold mt-1.5 leading-snug">Automatic repair is disabled until totals, split payments, stock and closed days can be reviewed and corrected together.</p>
                 </div>
                 {reconcileResult && (
-                  <div className="rounded-xl border border-white/5 bg-[#0A0A0A] p-3 text-[10px] font-bold">
-                    <div className="text-zinc-300">{reconcileResult.salesChecked} sales checked — {reconcileResult.totalMismatches} total mismatches</div>
+                  <div className="rounded-xl border border-white/5 bg-[#0A0A0A] p-3 text-[10px] font-bold space-y-2">
+                    <div className="text-zinc-300">{reconcileResult.salesChecked} sales checked — {reconcileResult.totalMismatches} total mismatches · {reconcileResult.integrityIssues ?? 0} with any integrity issue</div>
                     {reconcileResult.negativeStock.length > 0 && <div className="text-rose-300">{reconcileResult.negativeStock.slice(0,3).map(s=>`${s.name} (${s.qty})`).join(', ')}</div>}
-                    {reconcileResult.negativeStock.length===0 && reconcileResult.totalMismatches===0 && <div className="text-emerald-300">No gaps</div>}
+                    {(reconcileResult.mismatches || []).slice(0, 20).map((m) => (
+                      <div key={m.id} className="border-t border-white/5 pt-2">
+                        <div className="text-zinc-200">{m.orderNumber} · stored {formatCurrency(m.storedTotal)} · expected {formatCurrency(m.expectedTotal)} · difference {formatCurrency(m.difference)}</div>
+                        <div className="text-zinc-500">{m.issues.join(', ')} · discount {formatCurrency(m.discount)}{m.splitSum != null ? ` · split ${formatCurrency(m.splitSum)}` : ''}</div>
+                      </div>
+                    ))}
+                    {reconcileResult.negativeStock.length===0 && (reconcileResult.integrityIssues ?? reconcileResult.totalMismatches)===0 && <div className="text-emerald-300">No gaps</div>}
                   </div>
                 )}
                 <button onClick={async () => {

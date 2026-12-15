@@ -1,4 +1,4 @@
-import type { Expense, MomoTransfer, Product, ProductionRegister, Sale, WastageLog } from '../types';
+import type { CreditEat, CreditPayment, Expense, MomoTransfer, Product, ProductionRegister, Sale, WastageLog } from '../types';
 import { flatMap } from './arrays';
 import { localDayKey } from './dates';
 import { isLiveSale } from './saleStatus';
@@ -45,6 +45,10 @@ export interface DayCashInput {
   // in the physical drawer, so the drawer equation runs on cash only — an
   // MTN sale with an empty drawer must not ask for phone money as cash.
   phoneCollected?: number;
+  // Debt collections received today. They are money in, not new revenue, and
+  // keep their own buckets: cash enters the drawer, MoMo stays on the phone.
+  collectionsCash?: number;
+  collectionsMomo?: number;
   // Physical drawer count, once a human has entered it. Null = not counted.
   countedCash?: number | null;
 }
@@ -53,8 +57,10 @@ export type DayCashStatus = 'balanced' | 'unassigned' | 'over-moved' | 'variance
 
 export interface DayCashResult extends DayCashInput {
   cashSales: number; // collected minus phone tender
-  expectedInDrawer: number; // opening + cashSales - drawerExpenses
-  movedOut: number; // float + cash + owner + bank
+  collectionsCash: number;
+  collectionsMomo: number;
+  expectedInDrawer: number; // opening + cashSales + collectionsCash - drawerExpenses
+  movedOut: number; // float + cash + owner + manager + bank
   assigned: number; // movedOut + keptForTomorrow
   unassigned: number; // expectedInDrawer - assigned (a decision, not a loss)
   variance: number | null; // counted - expectedInDrawer, null until counted
@@ -76,7 +82,9 @@ export function computeDayCash(input: DayCashInput): DayCashResult {
   const ownerOut = Math.max(0, Math.round(input.ownerOut || 0));
   const managerOut = Math.max(0, Math.round(input.managerOut || 0));
   const bankOut = Math.max(0, Math.round(input.bankOut || 0));
-  const expectedInDrawer = openingCapital + cashSales - drawerExpenses;
+  const collectionsCash = Math.max(0, Math.round(input.collectionsCash || 0));
+  const collectionsMomo = Math.max(0, Math.round(input.collectionsMomo || 0));
+  const expectedInDrawer = openingCapital + cashSales + collectionsCash - drawerExpenses;
   // Money handed to a manager is money with a home, exactly like money handed to
   // the owner. Without it here the day could never balance on a shop that has no
   // manager in the building, which is the whole point of recording the claim.
@@ -120,6 +128,8 @@ export function computeDayCash(input: DayCashInput): DayCashResult {
     cashOut,
     ownerOut,
     bankOut,
+    collectionsCash,
+    collectionsMomo,
     cashSales,
     expectedInDrawer,
     movedOut,
@@ -218,6 +228,50 @@ export function getOpeningCapital(day: string, cat: string, eodCapital?: Record<
 
 // ---- Collected / moved-out helpers (pure, testable) ----
 
+/** Sale-time category is not stored yet, so legacy rows fall back to the live
+ *  product category. Weights use net line totals; the actual sale.total (after
+ *  order discount) is apportioned separately so every shilling is conserved. */
+export function saleCategoryWeights(sale: Sale, products: Product[]): Map<string, number> {
+  const weights = new Map<string, number>();
+  for (const item of sale.items || []) {
+    const prod = products.find((p) => p.id === item.productId);
+    const cat = prod?.category || 'Eatery';
+    weights.set(cat, (weights.get(cat) || 0) + Math.max(0, Number(item.lineTotal) || 0));
+  }
+  if (weights.size === 0) weights.set('Eatery', 1);
+  return weights;
+}
+
+/** Largest-remainder apportionment for whole UGX. Unlike rounding each bucket
+ *  independently, the result always sums to the original amount. */
+export function apportionAmount(total: number, weights: Map<string, number>): Map<string, number> {
+  const result = new Map<string, number>();
+  const amount = Math.max(0, Math.round(Number(total) || 0));
+  const entries = [...weights.entries()].filter(([, weight]) => weight > 0);
+  const weightSum = entries.reduce((sum, [, weight]) => sum + weight, 0);
+  if (!entries.length || weightSum <= 0) {
+    if (amount && entries.length === 1) result.set(entries[0][0], amount);
+    return result;
+  }
+  const parts = entries.map(([cat, weight]) => {
+    const raw = amount * weight / weightSum;
+    return { cat, floor: Math.floor(raw), fraction: raw - Math.floor(raw) };
+  });
+  let remainder = amount - parts.reduce((sum, part) => sum + part.floor, 0);
+  parts.sort((a, b) => b.fraction - a.fraction || a.cat.localeCompare(b.cat));
+  for (const part of parts) {
+    const add = remainder > 0 ? 1 : 0;
+    result.set(part.cat, part.floor + add);
+    if (add) remainder -= 1;
+  }
+  return result;
+}
+
+function saleApportionBasis(sale: Sale, weights: Map<string, number>): number {
+  const weightSum = [...weights.values()].reduce((a, b) => a + b, 0);
+  return sale.total > 0 ? sale.total : weightSum;
+}
+
 export function collectedByCategory(
   sales: Sale[],
   products: Product[],
@@ -228,10 +282,46 @@ export function collectedByCategory(
     if (!isLiveSale(s)) continue;
     if (s.paymentMethod === 'Credit / Book') continue;
     if (localDayKey(s.timestamp) !== dayKey) continue;
-    for (const item of s.items) {
-      const prod = products.find((p) => p.id === item.productId);
-      const cat = prod?.category || 'Eatery';
-      map[cat] = (map[cat] || 0) + (item.lineTotal || 0);
+    const weights = saleCategoryWeights(s, products);
+    for (const [cat, amount] of apportionAmount(saleApportionBasis(s, weights), weights)) {
+      map[cat] = (map[cat] || 0) + amount;
+    }
+  }
+  return map;
+}
+
+/** Cash/MoMo collections are money in, not new revenue. Sale collections are
+ *  apportioned by the original sale lines; book collections use the book row's
+ *  category. Bank/owner money never enters the physical drawer. */
+export function collectionsByCategory(
+  sales: Sale[],
+  products: Product[],
+  creditPayments: CreditPayment[],
+  creditEats: CreditEat[],
+  dayKey: string,
+): Record<string, { cash: number; momo: number }> {
+  const map: Record<string, { cash: number; momo: number }> = {};
+  const touch = (cat: string) => (map[cat] = map[cat] || { cash: 0, momo: 0 });
+  const add = (cat: string, payment: CreditPayment) => {
+    const amount = Math.max(0, Number(payment.amount) || 0);
+    if (!amount) return;
+    const bucket = touch(cat);
+    if (payment.paymentMethod === 'MTN MoMo' || payment.paymentMethod === 'Airtel Money') bucket.momo += amount;
+    else if (!payment.paymentMethod || payment.paymentMethod === 'Cash') bucket.cash += amount;
+  };
+  for (const payment of creditPayments) {
+    if (localDayKey(payment.collectedAt || payment.createdAt) !== dayKey) continue;
+    if (payment.targetType === 'book' || String(payment.saleId || '').startsWith('book:')) {
+      const id = String(payment.saleId || '').replace(/^book:/, '');
+      const row = creditEats.find((entry) => entry.id === id);
+      if (row) add(row.category, payment);
+      continue;
+    }
+    const sale = sales.find((entry) => entry.id === payment.saleId && isLiveSale(entry));
+    if (!sale) continue;
+    for (const [cat, amount] of apportionAmount(payment.amount, saleCategoryWeights(sale, products))) {
+      const method = { ...payment, amount } as CreditPayment;
+      add(cat, method);
     }
   }
   return map;
@@ -244,12 +334,10 @@ export function moneyOutByCategory(
   const map: Record<string, { float: number; cash: number; owner: number; manager: number; bank: number }> = {};
   for (const t of transfers) {
     if (localDayKey(t.createdAt) !== dayKey) continue;
+    if (t.direction === 'in' || t.status === 'voided') continue;
     const d = map[t.category] || (map[t.category] = { float: 0, cash: 0, owner: 0, manager: 0, bank: 0 });
     if (t.to === 'cash') d.cash += t.amount || 0;
     else if (t.to === 'owner') d.owner += t.amount || 0;
-    // 'manager' used to fall into the else below and be counted as PHONE FLOAT —
-    // so cash handed to a person was recorded as money put on the mobile-money
-    // line, which misstated float for the whole day.
     else if (t.to === 'manager') d.manager += t.amount || 0;
     else if (t.to === 'bank') d.bank += t.amount || 0;
     else d.float += t.amount || 0;
@@ -316,39 +404,22 @@ export function tenderByCategory(
   const map: Record<string, { cash: number; momo: number }> = {};
   const touch = (cat: string): { cash: number; momo: number } =>
     (map[cat] = map[cat] || { cash: 0, momo: 0 });
+  const add = (cat: string, kind: 'cash' | 'momo', amount: number) => { touch(cat)[kind] += amount; };
   for (const s of sales) {
     if (!isLiveSale(s)) continue;
     if (s.paymentMethod === 'Credit / Book') continue;
     if (localDayKey(s.timestamp) !== dayKey) continue;
-    const cats = new Map<string, number>();
-    for (const item of s.items) {
-      const prod = products.find((p) => p.id === item.productId);
-      const cat = prod?.category || 'Eatery';
-      cats.set(cat, (cats.get(cat) || 0) + (item.lineTotal || 0));
-    }
-    const saleTotal = [...cats.values()].reduce((a, b) => a + b, 0);
-    if (saleTotal <= 0) continue;
+    const weights = saleCategoryWeights(s, products);
     if (s.paymentMethod === 'MTN MoMo' || s.paymentMethod === 'Airtel Money') {
-      for (const [cat, amt] of cats) touch(cat).momo += amt;
+      for (const [cat, amount] of apportionAmount(saleApportionBasis(s, weights), weights)) add(cat, 'momo', amount);
     } else if (s.paymentMethod === 'Split' && Array.isArray(s.splitTenders) && s.splitTenders.length > 0) {
-      let cashLegs = 0;
-      let momoLegs = 0;
       for (const leg of s.splitTenders) {
-        if (leg.method === 'Cash') cashLegs += leg.amount || 0;
-        else momoLegs += leg.amount || 0;
-      }
-      for (const [cat, amt] of cats) {
-        const share = amt / saleTotal;
-        touch(cat).cash += cashLegs * share;
-        touch(cat).momo += momoLegs * share;
+        if (!leg || !(leg.amount > 0)) continue;
+        for (const [cat, amount] of apportionAmount(leg.amount, weights)) add(cat, leg.method === 'Cash' ? 'cash' : 'momo', amount);
       }
     } else {
-      for (const [cat, amt] of cats) touch(cat).cash += amt;
+      for (const [cat, amount] of apportionAmount(saleApportionBasis(s, weights), weights)) add(cat, 'cash', amount);
     }
-  }
-  for (const v of Object.values(map)) {
-    v.cash = Math.round(v.cash);
-    v.momo = Math.round(v.momo);
   }
   return map;
 }
@@ -813,6 +884,8 @@ export function buildTheftFlags(args: {
   transfers?: MomoTransfer[];
   // MoMo-paid expenses per category (money, not qty).
   momoExpenses?: Record<string, number>;
+  // Debt collections (cash/MoMo) per category — money in, not new revenue.
+  collections?: Record<string, { cash: number; momo: number }>;
 }): TheftFlag[] {
   const pastClose = args.pastClose !== false;
   const flags: TheftFlag[] = [];
@@ -833,6 +906,7 @@ export function buildTheftFlags(args: {
     const closing = getClosingCapital(args.dayKey, cat, args.eodCapital);
     const m = args.moneyOut[cat] || { float: 0, cash: 0, owner: 0, bank: 0 };
     const phone = tender[cat]?.momo || 0;
+    const collected = args.collections?.[cat] || { cash: 0, momo: 0 };
     const r = computeDayCash({
       category: cat,
       dayKey: args.dayKey,
@@ -840,6 +914,8 @@ export function buildTheftFlags(args: {
       closingCapital: closing,
       collected: args.collected[cat] || 0,
       phoneCollected: phone,
+      collectionsCash: collected.cash || 0,
+      collectionsMomo: collected.momo || 0,
       drawerExpenses: args.drawerExpenses[cat] || 0,
       floatOut: m.float,
       cashOut: m.cash,
@@ -868,7 +944,7 @@ export function buildTheftFlags(args: {
     // idle (never floated) gets its own nudge — never a theft flag.
     if (pastClose) {
       const held = Math.round(
-        (phoneOpen.get(cat) || 0) + phone + m.float - (momoExp[cat] || 0),
+        (phoneOpen.get(cat) || 0) + phone + (collected.momo || 0) + m.float - (momoExp[cat] || 0),
       );
       if (held > 500 && m.float <= 0) {
         flags.push({

@@ -40,6 +40,33 @@ Yawe's). A pass means the exact expected result below, not "looks fine".
 - [ ] WhatsApp it → prefilled message opens.
 - [ ] Reminder bar appears 45 min (or as configured) before close time; dismiss works.
 
+## Critical integrity and close scope (24 Nov 2026 audit)
+
+Run these in a disposable shop before the next real close. A pass means the
+record and every linked total remain visible through navigation and reload.
+
+- [ ] Save a cash sale and a credit sale. Immediately open Sales, Stock and the
+  customer/debt views, then reload. Neither acknowledged order may disappear,
+  roll back, or return later as a duplicate.
+- [ ] Receive stock and sell it. The committed quantity must update immediately;
+  a later refresh from another till must not restore the old quantity.
+- [ ] Create service credit and collect it partially. Job, customer statement,
+  debt report and close totals must show the same outstanding balance.
+- [ ] Check gaps lists each affected order with receipt number, stored total,
+  line total and difference. Review the complete preview before any correction;
+  no repair runs from the read-only check.
+- [ ] Enter a valid count and tomorrow-opening allocation (including 500). The
+  allocation remains after typing, blur, navigation and reload, with an explicit
+  draft/saved state and any server error.
+- [ ] A department close names only that department and uses only its totals.
+  A whole-shop close separately lists every affected department. Cancel leaves
+  the authorized scope open and files no close summary.
+- [ ] Cash, mobile-money, split-tender, collections, expenses and money moved
+  have component sums that equal the displayed total. Gross sales, discounts,
+  net sales and later collections are labelled separately.
+- [ ] Two tills save different orders, then reconnect. Both orders remain once,
+  stock is deducted once, and no stale refresh removes an acknowledged write.
+
 ## Sales ledger (Sales tab, first section)
 - [ ] Today / Yesterday / This week / This month + area chips + Biggest sort filter correctly.
 - [ ] Cashier: "Ask to fix" → quantities/reason → "Sent to a manager".

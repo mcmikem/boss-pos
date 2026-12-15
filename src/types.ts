@@ -156,6 +156,11 @@ export interface Sale {
   discount?: number;
   notes?: string;
   staffName?: string;
+  /** Seller-safe credit balance computed on the server; raw payment history stays manager-only. */
+  paidAmount?: number;
+  outstandingAmount?: number;
+  /** Authoritative post-sale quantities returned by the atomic sale write. */
+  stock?: Array<{ id: string; name: string; stockQty: number; qty: number }>;
   branch?: string;
   refunded?: boolean;
   refundedAt?: string;

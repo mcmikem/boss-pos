@@ -7,13 +7,13 @@ import {
 import StatementModal from './StatementModal';
 import BeginnerTip from './BeginnerTip';
 import { t } from '../utils/i18n';
-import type { CreditEat, ProductionRegister, WastageLog, Product, MomoTransfer, Sale, Expense, StaffMember, ProductionPlanRecord } from '../types';
+import type { CreditEat, CreditPayment, ProductionRegister, WastageLog, Product, MomoTransfer, Sale, Expense, StaffMember, ProductionPlanRecord } from '../types';
 import { localDayKey, localMonthKey, todayLocalKey, middayStamp, shiftDayKey } from '../utils/dates';
 import { daysOverdue, ageingBucket } from '../utils/creditAge';
 import { isDailyMakeCategory, CATEGORY_WORKFLOW_HINT } from '../utils/dailyMake';
 import {
   computeDayCash, getOpeningCapital, getClosingCapital, setClosingCapital,
-  moneyOutByCategory, drawerExpensesByCategory, buildTheftFlags, voidsOnDay,
+  collectedByCategory, collectionsByCategory, moneyOutByCategory, drawerExpensesByCategory, buildTheftFlags, voidsOnDay,
   prevDayKey, openingForDay, tenderByCategory, momoExpensesByCategory, openingPhoneFor,
   type TheftFlag, type DayCashResult,
 } from '../utils/cashflow';
@@ -22,7 +22,15 @@ import { isLiveSale } from '../utils/saleStatus';
 import { supplierWhatsAppUrl } from '../utils/suppliers';
 import { buildProductionPlan, plannableProducts } from '../utils/productionPlan';
 import { productionPlanApi } from '../api';
+import type { CloseSummaryDepartment } from '../utils/closeSummary';
 import { confirmDialog, promptDialog } from './Dialog';
+
+type CapitalSaveResult =
+  | 'saved'
+  | 'queued'
+  | 'failed'
+  | void
+  | { status: 'saved' | 'queued' | 'failed'; error?: string };
 
 interface CategoryRegisterProps {
   segments: string[];
@@ -30,6 +38,7 @@ interface CategoryRegisterProps {
   sales: Sale[];
   expenses?: Expense[];
   creditEats: CreditEat[];
+  creditPayments?: CreditPayment[];
   productionRegisters: ProductionRegister[];
   wastageLogs: WastageLog[];
   momoTransfers: MomoTransfer[];
@@ -67,12 +76,12 @@ interface CategoryRegisterProps {
   creditBookName?: string;
   staff?: StaffMember[];
   eodCapital?: Record<string, number>;
-  onSetEodCapital?: (category: string, value: number) => void;
+  onSetEodCapital?: (category: string, value: number) => CapitalSaveResult | Promise<CapitalSaveResult>;
   formatCurrency: (val: number) => string;
   triggerToast: (msg: string, type: 'success' | 'error' | 'info') => void;
   onBack?: () => void;
   lang?: unknown;
-  onPrintClose?: () => void;
+  onPrintClose?: (category?: string) => void;
   onReopenDay?: () => void | Promise<void>;
   // Fired after the local close record lands. Resolves with the filed
   // summary (same text the owner sees in-app), or null when it could not
@@ -80,6 +89,10 @@ interface CategoryRegisterProps {
   onCloseDayFinished?: (close: {
     businessDate: string;
     branch: string;
+    /** Physical shop/branch location, separate from the department in branch. */
+    location?: string;
+    /** Whole-shop closes list every affected department separately. */
+    departments?: CloseSummaryDepartment[];
     cash: DayCashResult;
     closedByName: string;
   }) => Promise<{ id: string; body: string } | null>;
@@ -98,7 +111,7 @@ interface CategoryRegisterProps {
   ownerPhone?: string;
   closeSummaryAuto?: boolean;
   branch?: string;
-  onSendClose?: () => void;
+  onSendClose?: (category?: string) => void;
   features?: Record<string, boolean>;
   // Close-time gating: unaccounted/momo flags wait for the shop's close.
   pastClose?: boolean;
@@ -214,7 +227,7 @@ function useArmedDelete(timeoutMs = 4000) {
 }
 
 export default function CategoryRegister({
-  segments, products, sales, expenses = [], creditEats, productionRegisters, wastageLogs,
+  segments, products, sales, expenses = [], creditEats, creditPayments = [], productionRegisters, wastageLogs,
   momoTransfers,
   onAddCreditEat, onPayCreditEat,
   onAddWastage, onDeleteWastage, onAddMomoTransfer, onDeleteMomoTransfer,
@@ -240,6 +253,19 @@ export default function CategoryRegister({
   useEffect(() => {
     if (!segments.includes(selected)) setSelected(segments[0] || 'Eatery');
   }, [segments]);
+  // Closing is scoped: one department's close only ever reads and writes that
+  // department's totals. A whole-shop close has its own day record, summary
+  // keys and retry state, so closing one area can never mark the shop closed
+  // (or vice versa).
+  const [closeScope, setCloseScopeState] = useState<'department' | 'shop'>(() => {
+    try { return localStorage.getItem(`boss_pos_close_scope_${todayLocalKey()}`) === 'shop' ? 'shop' : 'department'; } catch { return 'department'; }
+  });
+  const setCloseScope = (scope: 'department' | 'shop') => {
+    setCloseScopeState(scope);
+    try { localStorage.setItem(`boss_pos_close_scope_${todayLocalKey()}`, scope); } catch {}
+  };
+  const scopeKey = closeScope === 'shop' ? '__shop' : selected;
+  const closeBranch = closeScope === 'shop' ? '' : selected;
 
   const catProducts = useMemo(
     () => products.filter(p => p.category === selected),
@@ -389,22 +415,16 @@ export default function CategoryRegister({
     return catWastage.filter(w => timeRange.filter(w.date) && (!q || w.item.toLowerCase().includes(q)));
   }, [catWastage, timeRange, wasteSearch]);
 
-  // Today's collected cash per category (excludes credit/book and refunds).
-  const todayCollectedByCategory = useMemo(() => {
-    const map: { [key: string]: number } = {};
-    const today = todayLocalKey();
-    sales.forEach(s => {
-      if (!isLiveSale(s)) return;
-      if (s.paymentMethod === 'Credit / Book') return;
-      if (localDayKey(s.timestamp) !== today) return;
-      s.items.forEach(item => {
-        const prod = products.find(p => p.id === item.productId);
-        const cat = prod?.category || 'Eatery';
-        map[cat] = (map[cat] || 0) + (item.lineTotal || 0);
-      });
-    });
-    return map;
-  }, [sales, products]);
+  // Net sale takings per category after order discounts, plus debt collections
+  // as a separate money-in bucket. Collections are not revenue.
+  const todayCollectedByCategory = useMemo(
+    () => collectedByCategory(sales, products, todayLocalKey()),
+    [sales, products],
+  );
+  const todayCollectionsByCategory = useMemo(
+    () => collectionsByCategory(sales, products, creditPayments, creditEats, todayLocalKey()),
+    [sales, products, creditPayments, creditEats],
+  );
 
   // Today's date key shared by the money memos below.
   const todayStrKey = todayLocalKey();
@@ -536,17 +556,17 @@ export default function CategoryRegister({
   const [closeTicks, setCloseTicks] = useState<Record<string, boolean>>({});
   const [showAllCloseSteps, setShowAllCloseSteps] = useState(false);
   useEffect(() => {
-    try { setCloseTicks(JSON.parse(localStorage.getItem(`boss_pos_closeticks_${todayStr()}::${selected}`) || '{}')); } catch { setCloseTicks({}); }
-  }, [selected]);
+    try { setCloseTicks(JSON.parse(localStorage.getItem(`boss_pos_closeticks_${todayStr()}::${scopeKey}`) || '{}')); } catch { setCloseTicks({}); }
+  }, [scopeKey]);
   const toggleTick = (k: string) => setCloseTicks(prev => {
     const next = { ...prev, [k]: !prev[k] };
-    try { localStorage.setItem(`boss_pos_closeticks_${todayStr()}::${selected}`, JSON.stringify(next)); } catch {}
+    try { localStorage.setItem(`boss_pos_closeticks_${todayStr()}::${scopeKey}`, JSON.stringify(next)); } catch {}
     return next;
   });
 
   // Day-closed record: tonight's books snapshotted as the closing record.
   // Re-openable — a mistaken close never strands the shop.
-  const closedStoreKey = `boss_pos_dayclosed_${todayStr()}::${selected}`;
+  const closedStoreKey = `boss_pos_dayclosed_${todayStr()}::${scopeKey}`;
   const [dayClosedAt, setDayClosedAt] = useState<string | null>(null);
   useEffect(() => {
     try {
@@ -554,7 +574,7 @@ export default function CategoryRegister({
       setDayClosedAt(raw?.at || null);
     } catch { setDayClosedAt(null); }
   }, [closedStoreKey]);
-  const summarySentKey = `boss_pos_close_summary_${todayStr()}::${selected}`;
+  const summarySentKey = `boss_pos_close_summary_${todayStr()}::${scopeKey}`;
   const [summarySentId, setSummarySentId] = useState<string | null>(() => {
     try { return localStorage.getItem(summarySentKey); } catch { return null; }
   });
@@ -571,37 +591,58 @@ export default function CategoryRegister({
     }
   }, [summarySentKey]);
   const finishCloseDay = async () => {
-    // Closing the books was one unguarded tap, and undoing it needs a manager
-    // PIN — so a cashier could lock the day but not unlock it. The question
-    // names what is unfinished, because that is the whole risk: a
-    // variance nobody looked at, or money still unassigned.
+    // Closing is LOCAL to this phone and scoped: a department close names only
+    // that department, while a whole-shop close closes every department here.
+    // Neither locks the server or any other phone. The question names what is
+    // unfinished because a variance or unassigned money is the real risk.
     const outstanding: string[] = [];
-    if (countedSelected == null) outstanding.push('the drawer has not been counted');
-    if (shopCash.unassigned > 0.5) outstanding.push(`${fmt(shopCash.unassigned)} has not been assigned to float, owner or a manager`);
-    if (smartCash.variance && Math.abs(smartCash.variance) > 0.5) {
-      outstanding.push(`the drawer is ${smartCash.variance > 0 ? 'over' : 'short'} by ${fmt(Math.abs(smartCash.variance))}`);
+    if (closeScope === 'shop') {
+      const uncounted = segments.filter(cat => (countedByCat[cat] ?? null) == null);
+      if (uncounted.length > 0) {
+        outstanding.push(uncounted.length === segments.length
+          ? 'no department drawer has been counted'
+          : `${uncounted.length} department${uncounted.length === 1 ? '' : 's'} not counted (${uncounted.join(', ')})`);
+      }
+    } else if (countedSelected == null) {
+      outstanding.push('the drawer has not been counted');
     }
+    if (activeCash.unassigned > 0.5) {
+      outstanding.push(`${fmt(activeCash.unassigned)} has not been assigned to float, owner or a manager`);
+    }
+    if (activeCash.variance && Math.abs(activeCash.variance) > 0.5) {
+      outstanding.push(`the drawer is ${activeCash.variance > 0 ? 'over' : 'short'} by ${fmt(Math.abs(activeCash.variance))}`);
+    }
+    const scopeCopy = closeScope === 'shop'
+      ? 'This closes the whole shop for today on this phone only. It does not lock the server or other areas.'
+      : `This closes ${selected} for today on this phone only. It does not lock the server or other departments.`;
     if (!(await confirmDialog({
       title: 'Close the day?',
-      message: outstanding.length
-        ? `${outstanding.join('. ')}. Closing stops the day being changed — a manager has to reopen it.`
-        : 'Closing stops the day being changed. A manager has to reopen it.',
+      message: `${outstanding.length ? `${outstanding.join('. ')}. ` : ''}${scopeCopy} A manager has to reopen it on this phone.`,
       confirmLabel: 'Close the day',
       danger: outstanding.length > 0,
     }))) return;
-    const rec = { at: new Date().toISOString(), by: staffName || '', collected: collectedToday, moved: sentToday };
+    const rec = {
+      at: new Date().toISOString(),
+      by: staffName || '',
+      collected: activeCash.collected,
+      moved: activeCash.movedOut,
+      scope: closeScope,
+      branch: closeBranch,
+    };
     try { localStorage.setItem(closedStoreKey, JSON.stringify(rec)); } catch {}
     setDayClosedAt(rec.at);
-    triggerToast(`Day closed — ${selected} finished`, 'success');
+    triggerToast(`Day closed — ${closeScope === 'shop' ? 'whole shop' : selected} finished`, 'success');
     // The owner summary goes out automatically unless the owner turned it
-    // off. It is idempotent per day + department, so a double-tap or a
-    // retry can never file it twice.
+    // off. It is idempotent per day + department (or whole shop), so a
+    // double-tap or a retry can never file it twice.
     if (onCloseDayFinished && closeSummaryAuto !== false && !blind) {
       try {
         const sent = await onCloseDayFinished({
           businessDate: todayStr(),
-          branch: selected,
-          cash: smartCash,
+          branch: closeBranch,
+          location: branch || undefined,
+          departments: closeScope === 'shop' ? shopDepartments : undefined,
+          cash: activeCash,
           closedByName: staffName || '',
         });
         if (sent) {
@@ -785,12 +826,28 @@ export default function CategoryRegister({
     }
     return out;
   });
+  const [countSavedAt, setCountSavedAt] = useState<Record<string, string | null>>(() => {
+    const out: Record<string, string | null> = {};
+    const day = todayLocalKey();
+    for (const cat of segments) {
+      try { out[cat] = localStorage.getItem(`boss_pos_counted_at_${day}_${cat}`); } catch { out[cat] = null; }
+    }
+    return out;
+  });
   const setCounted = (cat: string, value: number | null) => {
+    const at = value == null ? null : new Date().toISOString();
     setCountedByCat(prev => ({ ...prev, [cat]: value }));
+    setCountSavedAt(prev => ({ ...prev, [cat]: at }));
     try {
       const key = `boss_pos_counted_${todayLocalKey()}_${cat}`;
-      if (value == null) localStorage.removeItem(key);
-      else localStorage.setItem(key, String(value));
+      const atKey = `boss_pos_counted_at_${todayLocalKey()}_${cat}`;
+      if (value == null) {
+        localStorage.removeItem(key);
+        localStorage.removeItem(atKey);
+      } else {
+        localStorage.setItem(key, String(value));
+        if (at) localStorage.setItem(atKey, at);
+      }
     } catch {}
   };
   const countedSelected = countedByCat[selected] ?? null;
@@ -802,46 +859,24 @@ export default function CategoryRegister({
     closingCapital: capForSelected,
     collected: collectedToday,
     phoneCollected: (tenderToday[selected] || { cash: 0, momo: 0 }).momo,
+    collectionsCash: (todayCollectionsByCategory[selected] || { cash: 0, momo: 0 }).cash,
+    collectionsMomo: (todayCollectionsByCategory[selected] || { cash: 0, momo: 0 }).momo,
     drawerExpenses: drawerExpensesToday[selected] || 0,
     floatOut: floatOutToday,
     cashOut: cashOutToday,
     ownerOut: ownerOutToday,
     bankOut: bankOutToday,
     countedCash: countedSelected,
-  }), [selected, todayKey, eodCapital, capForSelected, collectedToday, drawerExpensesToday, floatOutToday, cashOutToday, ownerOutToday, bankOutToday, tenderToday, countedSelected]);
+  }), [selected, todayKey, eodCapital, capForSelected, collectedToday, todayCollectionsByCategory, drawerExpensesToday, floatOutToday, cashOutToday, ownerOutToday, bankOutToday, tenderToday, countedSelected]);
 
-  // A close that filed locally while offline leaves no server summary. The
-  // card below promises "will send on the next sync" — this effect is what
-  // makes that true: revisiting a closed day with no filed summary retries
-  // the send once per visit. Server idempotency keeps it to one record.
   const summaryRetried = useRef('');
-  useEffect(() => {
-    if (!dayClosedAt || summarySentId) return;
-    if (!onCloseDayFinished || closeSummaryAuto === false || blind) return;
-    if (summaryRetried.current === summarySentKey) return;
-    summaryRetried.current = summarySentKey;
-    void onCloseDayFinished({
-      businessDate: todayStr(),
-      branch: selected,
-      cash: smartCash,
-      closedByName: staffName || '',
-    }).then(sent => {
-      if (!sent) return;
-      try {
-        localStorage.setItem(summarySentKey, sent.id);
-        localStorage.setItem(`${summarySentKey}:body`, sent.body);
-      } catch {}
-      setSummarySentId(sent.id);
-      setSentSummaryBody(sent.body);
-      triggerToast('Close summary sent to the owner', 'success');
-    }).catch(() => {});
-  }, [dayClosedAt, summarySentId, summarySentKey, onCloseDayFinished, closeSummaryAuto, blind, selected, smartCash, staffName]);
   // Shop-wide reconciliation on ONE basis, so the headline figures add up:
   // expectedInDrawer = assigned + unassigned, always.
   const shopCash = useMemo(() => {
     const moves = moneyOutByCategory(momoTransfers, todayKey);
     let cashSales = 0, phoneSales = 0, opening = 0, expenses = 0;
     let expected = 0, assigned = 0, unassigned = 0, counted = 0, countedCount = 0;
+    let collectionsCash = 0, collectionsMomo = 0, floatOut = 0, cashOut = 0, ownerOut = 0, managerOut = 0, bankOut = 0, closingCapital = 0;
     for (const cat of segments) {
       const m = moves[cat] || { float: 0, cash: 0, owner: 0, manager: 0, bank: 0 };
       const r = computeDayCash({
@@ -851,6 +886,8 @@ export default function CategoryRegister({
         closingCapital: getClosingCapital(todayKey, cat, eodCapital),
         collected: todayCollectedByCategory[cat] || 0,
         phoneCollected: (tenderToday[cat] || { cash: 0, momo: 0 }).momo,
+        collectionsCash: (todayCollectionsByCategory[cat] || { cash: 0, momo: 0 }).cash,
+        collectionsMomo: (todayCollectionsByCategory[cat] || { cash: 0, momo: 0 }).momo,
         drawerExpenses: drawerExpensesToday[cat] || 0,
         floatOut: m.float, cashOut: m.cash, ownerOut: m.owner, managerOut: m.manager || 0, bankOut: m.bank || 0,
         countedCash: countedByCat[cat] ?? null,
@@ -862,17 +899,95 @@ export default function CategoryRegister({
       expected += r.expectedInDrawer;
       assigned += r.assigned;
       unassigned += r.unassigned;
+      collectionsCash += r.collectionsCash || 0;
+      collectionsMomo += r.collectionsMomo || 0;
+      floatOut += r.floatOut || 0; cashOut += r.cashOut || 0; ownerOut += r.ownerOut || 0; managerOut += r.managerOut || 0; bankOut += r.bankOut || 0;
+      closingCapital += r.closingCapital || 0;
       const c = countedByCat[cat];
       if (c != null) { counted += c; countedCount += 1; }
     }
     const allCounted = countedCount > 0 && countedCount === segments.length;
     return {
       cashSales, phoneSales, opening, expenses, expected, assigned, unassigned,
+      collectionsCash, collectionsMomo, floatOut, cashOut, ownerOut, managerOut, bankOut, closingCapital,
       tookToday: cashSales + phoneSales,
       counted: allCounted ? counted : null,
       variance: allCounted ? counted - expected : null,
     };
-  }, [segments, momoTransfers, todayKey, eodCapital, todayCollectedByCategory, tenderToday, drawerExpensesToday, countedByCat]);
+  }, [segments, momoTransfers, todayKey, eodCapital, todayCollectedByCategory, todayCollectionsByCategory, tenderToday, drawerExpensesToday, countedByCat]);
+
+  // Per-department lines for a whole-shop summary, computed on the same basis
+  // as shopCash so the parts always add up to the whole.
+  const shopDepartments: CloseSummaryDepartment[] = useMemo(() => segments.map(cat => {
+    const m = moneyOutByCategory(momoTransfers, todayKey)[cat] || { float: 0, cash: 0, owner: 0, manager: 0, bank: 0 };
+    const r = computeDayCash({
+      category: cat, dayKey: todayKey,
+      openingCapital: getOpeningCapital(todayKey, cat, eodCapital),
+      closingCapital: getClosingCapital(todayKey, cat, eodCapital),
+      collected: todayCollectedByCategory[cat] || 0,
+      phoneCollected: (tenderToday[cat] || { cash: 0, momo: 0 }).momo,
+      collectionsCash: (todayCollectionsByCategory[cat] || { cash: 0, momo: 0 }).cash,
+      collectionsMomo: (todayCollectionsByCategory[cat] || { cash: 0, momo: 0 }).momo,
+      drawerExpenses: drawerExpensesToday[cat] || 0,
+      floatOut: m.float, cashOut: m.cash, ownerOut: m.owner, managerOut: m.manager || 0, bankOut: m.bank || 0,
+      countedCash: countedByCat[cat] ?? null,
+    });
+    const coll = todayCollectionsByCategory[cat] || { cash: 0, momo: 0 };
+    return {
+      category: cat,
+      tookToday: todayCollectedByCategory[cat] || 0,
+      debtCollected: (coll.cash || 0) + (coll.momo || 0),
+      expectedInDrawer: r.expectedInDrawer,
+      unassigned: r.unassigned,
+      counted: countedByCat[cat] ?? null,
+      variance: r.variance,
+    };
+  }), [segments, momoTransfers, todayKey, eodCapital, todayCollectedByCategory, todayCollectionsByCategory, tenderToday, drawerExpensesToday, countedByCat]);
+
+  // The cash basis the close act uses: this department, or the whole shop.
+  const activeCash: DayCashResult = useMemo(() => closeScope === 'shop'
+    ? computeDayCash({
+        category: '__shop', dayKey: todayKey,
+        openingCapital: shopCash.opening, closingCapital: shopCash.closingCapital,
+        collected: segments.reduce((s, c) => s + (todayCollectedByCategory[c] || 0), 0),
+        phoneCollected: shopCash.phoneSales,
+        collectionsCash: shopCash.collectionsCash, collectionsMomo: shopCash.collectionsMomo,
+        drawerExpenses: shopCash.expenses,
+        floatOut: shopCash.floatOut, cashOut: shopCash.cashOut, ownerOut: shopCash.ownerOut, managerOut: shopCash.managerOut, bankOut: shopCash.bankOut,
+        countedCash: shopCash.counted,
+      })
+    : smartCash,
+  [closeScope, todayKey, shopCash, smartCash, segments, todayCollectedByCategory]);
+
+  // A close that filed locally while offline leaves no server summary. The
+  // card below promises "will send on the next sync" — this effect is what
+  // makes that true: revisiting a closed day with no filed summary retries
+  // the send once per visit, on the same scope it was closed under. Server
+  // idempotency keeps it to one record.
+  useEffect(() => {
+    if (!dayClosedAt || summarySentId) return;
+    if (!onCloseDayFinished || closeSummaryAuto === false || blind) return;
+    if (summaryRetried.current === summarySentKey) return;
+    summaryRetried.current = summarySentKey;
+    void onCloseDayFinished({
+      businessDate: todayStr(),
+      branch: closeBranch,
+      location: branch || undefined,
+      departments: closeScope === 'shop' ? shopDepartments : undefined,
+      cash: activeCash,
+      closedByName: staffName || '',
+    }).then(sent => {
+      if (!sent) return;
+      try {
+        localStorage.setItem(summarySentKey, sent.id);
+        localStorage.setItem(`${summarySentKey}:body`, sent.body);
+      } catch {}
+      setSummarySentId(sent.id);
+      setSentSummaryBody(sent.body);
+      triggerToast('Close summary sent to the owner', 'success');
+    }).catch(() => {});
+  }, [dayClosedAt, summarySentId, summarySentKey, onCloseDayFinished, closeSummaryAuto, blind, closeBranch, closeScope, activeCash, shopDepartments, branch, staffName]);
+
   // ---- Plan tomorrow: what the kitchen will make, priced from the recipes.
   // The derived total becomes tomorrow's ingredient money on commit — the
   // number is worked out, not typed. Only the kitchen departments plan.
@@ -960,7 +1075,8 @@ export default function CategoryRegister({
     pastClose,
     transfers: momoTransfers,
     momoExpenses: momoExpToday,
-  }), [todayKey, segments, todayCollectedByCategory, drawerExpensesToday, momoTransfers, eodCapital, sales, products, productionRegisters, wastageLogs, pastClose, momoExpToday]);
+    collections: todayCollectionsByCategory,
+  }), [todayKey, segments, todayCollectedByCategory, todayCollectionsByCategory, drawerExpensesToday, momoTransfers, eodCapital, sales, products, productionRegisters, wastageLogs, pastClose, momoExpToday]);
 
   useEffect(() => {
     // Blind tills never see flags — the manager gets them on WhatsApp.
@@ -1272,12 +1388,24 @@ export default function CategoryRegister({
         return (
           <section id="close-steps" className="boss-card p-4 rounded-2xl border border-gold-brand/20 scroll-mt-20">
             <div className="flex items-center justify-between mb-2">
-              <h3 className="text-xs font-black text-white uppercase tracking-widest font-display">Close the day — {selected}</h3>
+              <h3 className="text-xs font-black text-white uppercase tracking-widest font-display">Close the day — {closeScope === 'shop' ? 'whole shop' : selected}</h3>
               <button onClick={() => setShowAllCloseSteps(v => !v)} aria-expanded={showAllCloseSteps}
                 className="text-[10px] font-black uppercase tracking-wider text-zinc-500 hover:text-gold-brand cursor-pointer shrink-0">
                 {showAllCloseSteps ? 'Just the next one' : `All ${steps.length} steps`}
               </button>
             </div>
+            {segments.length > 1 && (
+              <div className="flex gap-1.5 mb-3" role="group" aria-label="Close scope">
+                <button onClick={() => setCloseScope('department')} aria-pressed={closeScope === 'department'}
+                  className={`flex-1 h-10 rounded-xl text-[11px] font-black uppercase tracking-wider border transition-all cursor-pointer ${closeScope === 'department' ? 'bg-gold-brand border-gold-brand text-black' : 'bg-[#0A0A0A] border-white/10 text-zinc-400'}`}>
+                  This department
+                </button>
+                <button onClick={() => setCloseScope('shop')} aria-pressed={closeScope === 'shop'}
+                  className={`flex-1 h-10 rounded-xl text-[11px] font-black uppercase tracking-wider border transition-all cursor-pointer ${closeScope === 'shop' ? 'bg-gold-brand border-gold-brand text-black' : 'bg-[#0A0A0A] border-white/10 text-zinc-400'}`}>
+                  Whole shop
+                </button>
+              </div>
+            )}
             {/* One instruction, not four ticks and a bar. A status display does
                 not tell her what to do; this does. */}
             {nextStep ? (
@@ -1358,13 +1486,13 @@ export default function CategoryRegister({
                   </button>
                   <div className="flex gap-2 mt-2">
                     {onPrintClose && (
-                      <button onClick={onPrintClose}
+                      <button onClick={() => onPrintClose(closeScope === 'shop' ? undefined : selected)}
                         className="flex-1 h-11 bg-zinc-900 border border-zinc-800 text-zinc-200 rounded-xl text-xs font-black uppercase tracking-wider hover:border-gold-brand/40 transition-all cursor-pointer">
                         Print close (PDF)
                       </button>
                     )}
                     {notifyOwner && onSendClose && (
-                      <button onClick={onSendClose}
+                      <button onClick={() => onSendClose(closeScope === 'shop' ? undefined : selected)}
                         className={`flex-1 h-11 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer bg-emerald-950/40 border border-emerald-800/40 text-emerald-300 hover:bg-emerald-950/60 ${collectedToday > sentToday ? 'animate-pulse' : ''}`}>
                         WhatsApp owner
                       </button>
@@ -1509,6 +1637,9 @@ export default function CategoryRegister({
                       if (Number.isFinite(n) && n >= 0) setCounted(selected, Math.round(n));
                     }}
                     className="mt-1 w-full bg-zinc-900 border border-zinc-800 text-gold-brand rounded-lg h-11 px-2 text-base font-black tabular-nums focus:border-gold-brand outline-none text-center" />
+                  {countSavedAt[selected] && (
+                    <p className="text-[9px] text-zinc-500 font-bold mt-1">Saved {new Date(countSavedAt[selected] as string).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+                  )}
                 </div>
                 <div className="bg-black/30 rounded-xl p-2.5">
                   <p className="text-[9px] font-bold text-zinc-500 uppercase">Difference</p>

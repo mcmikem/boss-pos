@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateSaleLines, saleTotals, validatePayment, normalizeBarcode, normalizeImei, validateProductIdentity, buildAgingReport, discountRequiresManager } from '../api/businessRules.js';
+import { aggregateSaleLines, saleTotals, validatePayment, normalizeBarcode, normalizeImei, validateProductIdentity, buildAgingReport, discountRequiresManager, inspectSaleIntegrity } from '../api/businessRules.js';
 
 test('aggregates duplicate sale lines and rejects invalid quantities', () => {
   const result = aggregateSaleLines([
@@ -23,6 +23,38 @@ test('rejects inconsistent totals and split payments', () => {
   assert.deepEqual(validatePayment('Split', 1000, [{ method: 'Cash', amount: 400 }, { method: 'MTN MoMo', amount: 600 }]).splitTenders, [
     { method: 'Cash', amount: 400 }, { method: 'MTN MoMo', amount: 600 },
   ]);
+});
+
+test('reconcile uses the canonical discounted total and never treats malformed items as zero', () => {
+  const discounted = {
+    subtotal: 1000, discount: 100, total: 900,
+    items: JSON.stringify([{ qty: 1, unitPrice: 1000, lineTotal: 1000 }]),
+  };
+  const check = inspectSaleIntegrity(discounted);
+  assert.equal(check.ok, true);
+  assert.equal(check.expectedTotal, 900);
+  assert.equal(check.difference, 0);
+
+  const wrong = inspectSaleIntegrity({ ...discounted, total: 1000 });
+  assert.equal(wrong.ok, false);
+  assert.ok(wrong.issues.includes('TOTAL_MISMATCH'));
+  assert.equal(wrong.expectedTotal, 900);
+  assert.equal(wrong.difference, 100);
+
+  const malformed = inspectSaleIntegrity({ subtotal: 1000, discount: 0, total: 1000, items: '{bad' });
+  assert.equal(malformed.ok, false);
+  assert.deepEqual(malformed.issues, ['MALFORMED_ITEMS']);
+});
+
+test('reconcile checks split legs against the discounted total', () => {
+  const row = {
+    subtotal: 1000, discount: 100, total: 900, paymentmethod: 'Split',
+    items: JSON.stringify([{ qty: 1, unitPrice: 1000, lineTotal: 1000 }]),
+    split: JSON.stringify([{ method: 'Cash', amount: 400 }, { method: 'MTN MoMo', amount: 500 }]),
+  };
+  assert.equal(inspectSaleIntegrity(row).ok, true);
+  const bad = inspectSaleIntegrity({ ...row, split: JSON.stringify([{ method: 'Cash', amount: 400 }, { method: 'MTN MoMo', amount: 600 }]) });
+  assert.ok(bad.issues.includes('SPLIT_TOTAL_MISMATCH'));
 });
 
 test('normalizes identities and detects ambiguity', () => {

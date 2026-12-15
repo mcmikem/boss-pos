@@ -1101,7 +1101,7 @@ const inFlightRefresh = new Set<string>();
 function refreshInBackground(path: string, ttlMs?: number): void {
   if (inFlightRefresh.has(path)) return;
   inFlightRefresh.add(path);
-  fetchTimeout(`${BASE}${path}`, { headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader() } }, READ_TIMEOUT_MS)
+  fetchTimeout(`${BASE}${path}`, { headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader() }, cache: 'no-store' }, READ_TIMEOUT_MS)
     .then(res => {
       if (!res.ok) return;
       return res.json().then(data => setCache(path, data, ttlMs)).catch(() => {});
@@ -1227,6 +1227,10 @@ async function api<T>(path: string, options?: RequestInit & { fresh?: boolean; s
       const res = await fetchTimeout(`${BASE}${path}`, {
         headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader() },
         ...options,
+        // The app already has its own offline localStorage cache. Letting the
+        // browser HTTP cache answer an authenticated read as well can replay a
+        // pre-sale /api/boot for minutes and visually undo a committed write.
+        cache: 'no-store',
       }, isRead ? READ_TIMEOUT_MS : (attempt === 0 ? FIRST_WRITE_TIMEOUT_MS : WRITE_TIMEOUT_MS));
       if (!res.ok) {
         let message = `API error: ${res.status}`;
@@ -1714,6 +1718,7 @@ export const closeSummaryApi = {
   send: (body: {
     businessDate: string;
     branch?: string;
+    location?: string;
     channel?: 'in_app' | 'whatsapp';
     recipientRole?: 'owner' | 'manager';
     recipientId?: string;
@@ -1765,6 +1770,7 @@ export const handoverApi = {
 export const settingsApi = {
   get: () => api<StoreSettings>('/api/settings', { fresh: true, store: 24 * 60 * 60 * 1000 }),
   update: (s: StoreSettings) => api<{ success: boolean }>('/api/settings', { method: 'PUT', body: JSON.stringify(s) }),
+  updateWithStatus: (s: Partial<StoreSettings>) => apiWrite<{ success: boolean }>('/api/settings', { method: 'PUT', body: JSON.stringify(s) }),
 };
 
 // Subscription billing: a manager files a payment claim (Mobile Money / bank /
@@ -1874,7 +1880,7 @@ export interface BootData {
 // fresh:true means online boots always revalidate; on failure the SWR read path
 // serves the cached boot blob so offline reloads still work.
 export const bootApi = {
-  get: () => api<BootData>('/api/boot', { fresh: true, store: 24 * 60 * 60 * 1000 }),
+  get: () => api<BootData>('/api/boot', { fresh: true, store: 24 * 60 * 60 * 1000, cache: 'no-store' }),
 };
 
 // Seed individual list caches from a boot payload so per-endpoint reads (e.g.
@@ -2094,9 +2100,38 @@ export const backupsApi = {
   run: () => api<BackupRunResult>('/api/backups/run', { method: 'POST' }),
 };
 
+export interface ReconcileMismatch {
+  id: string;
+  orderNumber: string;
+  timestamp: string;
+  paymentMethod: string;
+  refunded: boolean;
+  voided: boolean;
+  ok: boolean;
+  issues: string[];
+  lineSum: number;
+  expectedSubtotal: number;
+  expectedTotal: number;
+  storedSubtotal: number;
+  storedTotal: number;
+  discount: number;
+  splitSum: number | null;
+  difference: number;
+}
+
+export interface ReconcileResult {
+  salesChecked: number;
+  totalMismatches: number;
+  integrityIssues?: number;
+  mismatches?: ReconcileMismatch[];
+  negativeStock: { id: string; name: string; qty: number }[];
+  dupOrderNumbers: { ordernumber: string; c: number }[];
+  repairAvailable?: boolean;
+}
+
 export const reconcileApi = {
-  check: () => api<{ salesChecked: number; totalMismatches: number; negativeStock: { id: string; name: string; qty: number }[]; dupOrderNumbers: { ordernumber: string; c: number }[] }>('/api/reconcile', { fresh: true }),
-  fix: () => api<{ salesChecked: number; totalMismatches: number; totalFixes: number; negativeStock: { id: string; name: string; qty: number }[]; negativeFixed: number; dupOrderNumbers: { ordernumber: string; c: number }[] }>('/api/reconcile?fix=1', { method: 'POST' }),
+  check: () => api<ReconcileResult>('/api/reconcile', { fresh: true }),
+  fix: () => api<never>('/api/reconcile?fix=1', { method: 'POST' }),
 };
 
 export const exportApi = {

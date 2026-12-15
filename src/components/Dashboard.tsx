@@ -211,6 +211,24 @@ export default function Dashboard({
         )}
       </section>
 
+      {/* Hero number: the one figure that matters most today. */}
+      <section className="boss-card p-5 rounded-2xl border border-gold-brand/30 bg-gold-brand/5">
+        <p className="text-[10px] font-black text-gold-brand uppercase tracking-widest mb-1">Today's sales</p>
+        <p className="text-4xl font-black text-white font-display tracking-tight">{formatCurrency(todaySalesSum)}</p>
+        <div className="flex items-center gap-4 mt-2">
+          <span className="text-xs font-bold text-zinc-400">{todaySales.length} sale{todaySales.length !== 1 ? 's' : ''}</span>
+          <span className={`text-xs font-bold ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+            {netProfit >= 0 ? 'Profit' : 'Loss'}: {formatCurrency(Math.abs(netProfit))}
+          </span>
+          {lowStockItems.length > 0 && (
+            <span className="text-xs font-bold text-amber-400">{lowStockItems.length} low stock</span>
+          )}
+        </div>
+        {todaySales.length === 0 && (
+          <p className="text-xs text-zinc-500 font-bold mt-2">No sales yet today. Start selling!</p>
+        )}
+      </section>
+
       {showCloseNudge && (
         <section aria-label="Close today" className="boss-card p-5 border border-gold-brand/30 bg-gold-brand/5">
           <div className="flex items-start gap-3">

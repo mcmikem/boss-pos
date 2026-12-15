@@ -79,6 +79,80 @@ export function saleTotals(items, supplied = {}) {
   return { subtotal, discount: roundMoney(discount), total };
 }
 
+/**
+ * Read-only integrity classification for an existing sale. The canonical total
+ * is lineTotal subtotal minus the order discount; comparing the raw line sum to
+ * total falsely flags every valid discounted sale.
+ */
+export function inspectSaleIntegrity(row = {}) {
+  const issues = [];
+  let items;
+  try {
+    items = typeof row.items === 'string' ? JSON.parse(row.items) : row.items;
+  } catch {
+    items = null;
+  }
+  if (!Array.isArray(items)) {
+    return {
+      ok: false,
+      issues: ['MALFORMED_ITEMS'],
+      lineSum: 0,
+      expectedSubtotal: 0,
+      expectedTotal: 0,
+      storedSubtotal: Number(row.subtotal) || 0,
+      storedTotal: Number(row.total) || 0,
+      difference: roundMoney((Number(row.total) || 0) - 0),
+      discount: Number(row.discount) || 0,
+      splitSum: null,
+    };
+  }
+  let lineSum = 0;
+  let zeroLineWithGross = false;
+  for (const item of items) {
+    const lineTotal = Number(item?.lineTotal);
+    if (!Number.isFinite(lineTotal) || lineTotal < 0) {
+      issues.push('INVALID_LINE_TOTAL');
+      continue;
+    }
+    lineSum += lineTotal;
+    const gross = Math.round((Number(item?.qty) || 0) * (Number(item?.unitPrice) || 0));
+    if (lineTotal === 0 && gross > 0) zeroLineWithGross = true;
+  }
+  if (zeroLineWithGross) issues.push('ZERO_LINE_WITH_GROSS');
+  lineSum = roundMoney(lineSum);
+  const discount = Number(row.discount ?? 0);
+  if (!Number.isFinite(discount) || discount < 0) issues.push('INVALID_DISCOUNT');
+  const expectedSubtotal = lineSum;
+  const expectedTotal = roundMoney(Math.max(0, expectedSubtotal - (Number.isFinite(discount) ? discount : 0)));
+  const storedSubtotal = Number(row.subtotal ?? expectedSubtotal);
+  const storedTotal = Number(row.total);
+  if (!Number.isFinite(storedSubtotal) || Math.abs(storedSubtotal - expectedSubtotal) > 0.01) issues.push('SUBTOTAL_MISMATCH');
+  if (!Number.isFinite(storedTotal) || Math.abs(storedTotal - expectedTotal) > 0.01) issues.push('TOTAL_MISMATCH');
+  let splitSum = null;
+  if (row.paymentmethod === 'Split' || row.paymentMethod === 'Split') {
+    let legs;
+    try { legs = typeof row.split === 'string' ? JSON.parse(row.split) : (row.split ?? row.splitTenders); } catch { legs = null; }
+    if (!Array.isArray(legs) || legs.length < 2) {
+      issues.push('INVALID_SPLIT');
+    } else {
+      splitSum = roundMoney(legs.reduce((sum, leg) => sum + (Number(leg?.amount) || 0), 0));
+      if (Math.abs(splitSum - expectedTotal) > 0.01) issues.push('SPLIT_TOTAL_MISMATCH');
+    }
+  }
+  return {
+    ok: issues.length === 0,
+    issues: [...new Set(issues)],
+    lineSum,
+    expectedSubtotal,
+    expectedTotal,
+    storedSubtotal,
+    storedTotal,
+    difference: roundMoney((Number.isFinite(storedTotal) ? storedTotal : 0) - expectedTotal),
+    discount: Number.isFinite(discount) ? discount : 0,
+    splitSum,
+  };
+}
+
 export function validatePayment(paymentMethodValue, totalValue, splitValue, body = {}) {
   const paymentMethod = String(paymentMethodValue || 'Cash');
   const total = roundMoney(totalValue);

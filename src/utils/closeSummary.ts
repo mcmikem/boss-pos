@@ -2,10 +2,22 @@
 // the cash physically is, what still needs a decision, and whether the count
 // matched. One shape feeds the in-app inbox AND the WhatsApp share, so the
 // owner never gets two different stories.
+export interface CloseSummaryDepartment {
+  category: string;
+  tookToday: number;
+  debtCollected?: number;
+  expectedInDrawer: number;
+  unassigned: number;
+  counted: number | null;
+  variance: number | null;
+}
+
 export interface CloseSummaryInput {
   shopName: string;
   businessDate: string; // YYYY-MM-DD
   branch: string; // department closed, or '' for the whole shop
+  /** Physical shop/branch location, separate from the department. */
+  location?: string;
   tookToday: number;
   cashSales: number;
   phoneSales: number;
@@ -21,6 +33,8 @@ export interface CloseSummaryInput {
   awaitingHandover: number; // UGX handed to a person, not yet confirmed
   closedByName: string;
   ownerName?: string;
+  /** Whole-shop closes list every affected department separately. */
+  departments?: CloseSummaryDepartment[];
 }
 
 export interface CloseSummaryPayload {
@@ -39,16 +53,33 @@ export function buildCloseSummaryPayload(input: CloseSummaryInput): CloseSummary
   const headline = `Close ${input.businessDate} — ${who}: took ${n(input.tookToday)}`;
   const lines = [
     `${who} · close of ${input.businessDate}`,
+  ];
+  if (input.location && input.location !== input.branch) {
+    lines.push(`Location: ${input.location}`);
+  }
+  lines.push(
     `Took today: ${n(input.tookToday)} (cash ${n(input.cashSales)} · phone ${n(input.phoneSales)})`,
     `Expected in drawer: ${n(input.expectedInDrawer)} (opening ${n(input.openingFloat)} − expenses ${n(input.drawerExpenses)})`,
     `Assigned: ${n(input.assigned)} · Not yet assigned: ${input.unassigned > 0.5 ? n(input.unassigned) : 'none'}`,
     countedLine,
-  ];
+  );
   if (input.creditGivenOut > 0 || input.creditCollectedBack > 0) {
     lines.push(`Credit: ${n(input.creditGivenOut)} given out · ${n(input.creditCollectedBack)} collected back`);
   }
   if (input.awaitingHandover > 0.5) {
     lines.push(`Handed to a person, awaiting confirmation: ${n(input.awaitingHandover)}`);
+  }
+  if (!input.branch && input.departments && input.departments.length > 0) {
+    lines.push('Departments:');
+    for (const d of input.departments) {
+      const diff = d.variance == null
+        ? 'not counted'
+        : d.variance === 0
+          ? '✓ 0'
+          : `${d.variance > 0 ? '+' : '−'}${n(Math.abs(d.variance))}`;
+      const debt = d.debtCollected && d.debtCollected > 0 ? ` · debt collected ${n(d.debtCollected)}` : '';
+      lines.push(`- ${d.category}: took ${n(d.tookToday)} · drawer ${n(d.expectedInDrawer)} · not yet assigned ${d.unassigned > 0.5 ? n(d.unassigned) : 'none'}${debt} · difference ${diff}`);
+    }
   }
   lines.push(`Closed by ${input.closedByName || 'the till'}`);
   return {
