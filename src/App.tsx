@@ -419,6 +419,20 @@ function BillingPanel({ formatCurrency, triggerToast }: {
         </span>
       </div>
 
+      {(sub?.current_period_end || tenant?.trial_ends_at) && (
+        <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider">
+          {sub?.current_period_end
+            ? (new Date(sub.current_period_end).getTime() > Date.now()
+              ? `Paid period ends ${new Date(sub.current_period_end).toLocaleDateString()}`
+              : 'Paid period has ended — file a payment claim to renew')
+            : tenant?.trial_ends_at
+              ? (new Date(tenant.trial_ends_at).getTime() > Date.now()
+                ? `Trial ends ${new Date(tenant.trial_ends_at).toLocaleDateString()}`
+                : 'Trial has ended — choose a plan below to stay covered')
+              : ''}
+        </p>
+      )}
+
       {(instructions?.momoNumber || instructions?.bank || instructions?.notes) && (
         <div className="rounded-xl bg-[#0A0A0A] border border-white/5 p-3 space-y-1.5" data-testid="billing-instructions">
           <p className="text-[10px] font-black text-gold-brand uppercase tracking-widest">How to pay</p>

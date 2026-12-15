@@ -187,6 +187,11 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
           ? 'The till PIN opens and keeps selling under this name. Manager powers need their own PIN, typed fresh.'
           : 'Your own PIN opens the till and signs you in at once. Forgot it? Ask your manager — PINs can be reset in Settings.'}
       </p>
+      <p className="text-[10px] font-bold mt-4">
+        <a href="/terms.html" target="_blank" rel="noopener noreferrer" className="text-zinc-500 underline underline-offset-2 cursor-pointer">Terms</a>
+        {' · '}
+        <a href="/privacy.html" target="_blank" rel="noopener noreferrer" className="text-zinc-500 underline underline-offset-2 cursor-pointer">Privacy</a>
+      </p>
       <LastCrashNote />
     </div>
   );

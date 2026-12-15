@@ -62,10 +62,10 @@ const METHOD_LABEL: Record<string, string> = {
 
 const ADMIN_API_BASE = '/api/admin';
 
-const adminHeaders = (token: string) => ({ 'Content-Type': 'application/json', 'x-admin-token': token });
+const adminHeaders = () => ({ 'Content-Type': 'application/json' });
 
-async function adminGet<T>(token: string, path: string): Promise<T> {
-  const res = await fetch(`${ADMIN_API_BASE}${path}`, { headers: adminHeaders(token) });
+async function adminGet<T>(path: string): Promise<T> {
+  const res = await fetch(`${ADMIN_API_BASE}${path}`, { headers: adminHeaders(), credentials: 'include' });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
@@ -73,10 +73,11 @@ async function adminGet<T>(token: string, path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-async function adminSend(token: string, method: string, path: string, body?: unknown): Promise<any> {
+async function adminSend(method: string, path: string, body?: unknown): Promise<any> {
   const res = await fetch(`${ADMIN_API_BASE}${path}`, {
     method,
-    headers: adminHeaders(token),
+    credentials: 'include',
+    headers: adminHeaders(),
     body: JSON.stringify(body || {}),
   });
   if (!res.ok) {
@@ -86,21 +87,22 @@ async function adminSend(token: string, method: string, path: string, body?: unk
   return res.json().catch(() => ({}));
 }
 
-async function adminPost(token: string, path: string, body: unknown): Promise<void> {
-  await adminSend(token, 'POST', path, body);
+async function adminPost(path: string, body: unknown): Promise<void> {
+  await adminSend('POST', path, body);
 }
 
-export const useAdminShops = (token: string) => {
+export const useAdminShops = (enabled: boolean) => {
   const [shops, setShops] = useState<AdminShop[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    if (!token) { setLoading(false); return; }
+    if (!enabled) { setLoading(false); return; }
     setLoading(true);
     fetch(`${ADMIN_API_BASE}/shops`, {
       method: 'GET',
-      headers: adminHeaders(token),
+      credentials: 'include',
+      headers: adminHeaders(),
     })
       .then((res) => {
         if (!res.ok) throw new Error('Failed');
@@ -111,12 +113,12 @@ export const useAdminShops = (token: string) => {
       .finally(() => setLoading(false));
   };
 
-  useEffect(load, [token]);
+  useEffect(load, [enabled]);
 
   return { shops, loading, error, reload: load };
 };
 
-export const useAdminStats = (token: string) => {
+export const useAdminStats = (enabled: boolean) => {
   const [stats, setStats] = useState<AdminStats>({
     totalShops: 0, activeShops: 0, totalRevenue: 0, pendingPayments: 0,
   });
@@ -124,11 +126,12 @@ export const useAdminStats = (token: string) => {
   const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    if (!token) { setLoading(false); return; }
+    if (!enabled) { setLoading(false); return; }
     setLoading(true);
     fetch(`${ADMIN_API_BASE}/stats`, {
       method: 'GET',
-      headers: adminHeaders(token),
+      credentials: 'include',
+      headers: adminHeaders(),
     })
       .then((res) => {
         if (!res.ok) throw new Error('Failed');
@@ -139,19 +142,19 @@ export const useAdminStats = (token: string) => {
       .finally(() => setLoading(false));
   };
 
-  useEffect(load, [token]);
+  useEffect(load, [enabled]);
 
   return { stats, loading, error, reload: load };
 };
 
-function useAdminMutation(token: string) {
+function useAdminMutation() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mutate = async (path: string, body: unknown) => {
     setLoading(true);
     setError(null);
     try {
-      await adminPost(token, path, body);
+      await adminPost(path, body);
     } catch (err) {
       setError((err as Error).message);
       throw err;
@@ -162,8 +165,8 @@ function useAdminMutation(token: string) {
   return { mutate, loading, error };
 }
 
-export const useUpdateShopPlan = (token: string) => {
-  const { mutate, loading, error } = useAdminMutation(token);
+export const useUpdateShopPlan = () => {
+  const { mutate, loading, error } = useAdminMutation();
   return {
     mutate: (tenantId: string, plan: string) => mutate(`/shop/${tenantId}/plan`, { plan }),
     loading,
@@ -171,8 +174,8 @@ export const useUpdateShopPlan = (token: string) => {
   };
 };
 
-export const useCancelShopSubscription = (token: string) => {
-  const { mutate, loading, error } = useAdminMutation(token);
+export const useCancelShopSubscription = () => {
+  const { mutate, loading, error } = useAdminMutation();
   return {
     mutate: (tenantId: string) => mutate(`/shop/${tenantId}/cancel`, {}),
     loading,
@@ -180,8 +183,8 @@ export const useCancelShopSubscription = (token: string) => {
   };
 };
 
-export const useManualPayment = (token: string) => {
-  const { mutate, loading, error } = useAdminMutation(token);
+export const useManualPayment = () => {
+  const { mutate, loading, error } = useAdminMutation();
   return {
     mutate: (tenantId: string, amount: number, method: string, reference?: string) =>
       mutate(`/shop/${tenantId}/payment`, { amount, method, reference }),
@@ -190,34 +193,34 @@ export const useManualPayment = (token: string) => {
   };
 };
 
-export const useBillingClaims = (token: string) => {
+export const useBillingClaims = (enabled: boolean) => {
   const [claims, setClaims] = useState<AdminClaim[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    if (!token) { setLoading(false); return; }
+    if (!enabled) { setLoading(false); return; }
     setLoading(true);
-    adminGet<{ claims: AdminClaim[] }>(token, '/billing/claims')
+    adminGet<{ claims: AdminClaim[] }>('/billing/claims')
       .then((data) => { setClaims(data.claims || []); setError(null); })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [token]);
+  }, [enabled]);
 
   useEffect(load, [load]);
   return { claims, loading, error, reload: load };
 };
 
-function ShopActions({ shop, token, onDone }: { shop: AdminShop; token: string; onDone: () => void }) {
+function ShopActions({ shop, onDone }: { shop: AdminShop; onDone: () => void }) {
   const [plan, setPlan] = useState(shop.plan);
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('Cash');
   const [reference, setReference] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const planApi = useUpdateShopPlan(token);
-  const payApi = useManualPayment(token);
-  const cancelApi = useCancelShopSubscription(token);
+  const planApi = useUpdateShopPlan();
+  const payApi = useManualPayment();
+  const cancelApi = useCancelShopSubscription();
   const busy = planApi.loading || payApi.loading || cancelApi.loading;
 
   const run = async (fn: () => Promise<void>, ok: string) => {
@@ -282,15 +285,15 @@ function ShopActions({ shop, token, onDone }: { shop: AdminShop; token: string; 
 // shop sees the decision instead of a vanished request.
 // ---------------------------------------------------------------------------
 
-function BillingQueue({ token }: { token: string }) {
-  const { claims, loading, error, reload } = useBillingClaims(token);
+function BillingQueue() {
+  const { claims, loading, error, reload } = useBillingClaims(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   const decide = async (id: string, action: 'approve' | 'reject') => {
     setBusyId(id);
     try {
-      await adminSend(token, 'POST', `/billing/claims/${id}/${action}`);
+      await adminSend('POST', `/billing/claims/${id}/${action}`);
       setMsg(action === 'approve' ? 'Payment recorded' : 'Claim rejected — shop can see it');
       reload();
     } catch (e) {
@@ -419,7 +422,7 @@ function fieldInput(name: string, value: unknown, onChange: (v: unknown) => void
   );
 }
 
-function ShopConsole({ token }: { token: string }) {
+function ShopConsole() {
   const [overview, setOverview] = useState<ShopOverview | null>(null);
   const [settings, setSettings] = useState<Record<string, unknown> | null>(null);
   const [tenant, setTenant] = useState<AdminShop | null>(null);
@@ -438,8 +441,8 @@ function ShopConsole({ token }: { token: string }) {
     setLoading(true);
     try {
       const [o, s] = await Promise.all([
-        adminGet<ShopOverview>(token, '/shop/overview'),
-        adminGet<{ settings: Record<string, unknown>; tenant: AdminShop | null }>(token, '/shop/settings'),
+        adminGet<ShopOverview>('/shop/overview'),
+        adminGet<{ settings: Record<string, unknown>; tenant: AdminShop | null }>('/shop/settings'),
       ]);
       setOverview(o);
       setSettings(s.settings);
@@ -450,7 +453,7 @@ function ShopConsole({ token }: { token: string }) {
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
 
@@ -463,7 +466,7 @@ function ShopConsole({ token }: { token: string }) {
         if (JSON.stringify(v) !== JSON.stringify((settings || {})[k])) changed[k] = v;
       }
       if (Object.keys(changed).length === 0) { setMsg('No changes to save.'); return; }
-      const r = await adminSend(token, 'PUT', '/shop/settings', changed);
+      const r = await adminSend('PUT', '/shop/settings', changed);
       setMsg(`Saved: ${(r.updated || []).join(', ')}`);
       load();
     } catch (e) {
@@ -477,7 +480,7 @@ function ShopConsole({ token }: { token: string }) {
     if (!obName.trim()) { setMsg('Shop name is required.'); return; }
     setSaving(true);
     try {
-      const r = await adminSend(token, 'POST', '/shop/onboard', {
+      const r = await adminSend('POST', '/shop/onboard', {
         shopName: obName.trim(), plan: obPlan, pin: obPin || undefined, ownerPhone: obPhone || undefined,
         marketerCode: obRef.trim() || undefined,
       });
@@ -495,7 +498,7 @@ function ShopConsole({ token }: { token: string }) {
     if (!clear && !/^\d{4}$/.test(pin)) { setMsg('PIN must be exactly 4 digits.'); return; }
     if (!(await confirmDialog({ title: clear ? 'Clear PIN' : 'Set PIN', message: clear ? 'Clear the till PIN? The shop opens without a PIN.' : 'Set a new till PIN? All devices re-lock.', confirmLabel: clear ? 'Clear' : 'Set PIN', danger: clear }))) return;
     try {
-      await adminSend(token, 'POST', '/shop/pin', { pin: clear ? '' : pin });
+      await adminSend('POST', '/shop/pin', { pin: clear ? '' : pin });
       setMsg(clear ? 'PIN cleared.' : 'PIN reset — devices re-locked.');
       setPin('');
       load();
@@ -507,7 +510,7 @@ function ShopConsole({ token }: { token: string }) {
   const setStatus = async (status: 'active' | 'suspended') => {
     if (!(await confirmDialog({ title: status === 'suspended' ? 'Suspend shop' : 'Reactivate shop', message: status === 'suspended' ? 'Suspend this shop?' : 'Reactivate this shop?', confirmLabel: status === 'suspended' ? 'Suspend' : 'Reactivate', danger: status === 'suspended' }))) return;
     try {
-      await adminSend(token, 'POST', '/shop/status', { status });
+      await adminSend('POST', '/shop/status', { status });
       setMsg(`Shop ${status}.`);
       load();
     } catch (e) {
@@ -636,7 +639,7 @@ function ShopConsole({ token }: { token: string }) {
 // referrer. Marketer portal link: <shop-url>#marketer-CODE (code is secret).
 // ---------------------------------------------------------------------------
 
-function Marketers({ token }: { token: string }) {
+function Marketers() {
   const [list, setList] = useState<AdminMarketer[]>([]);
   const [referrals, setReferrals] = useState<AdminReferral[]>([]);
   const [loading, setLoading] = useState(true);
@@ -657,8 +660,8 @@ function Marketers({ token }: { token: string }) {
     setLoading(true);
     try {
       const [m, r] = await Promise.all([
-        adminGet<{ marketers: AdminMarketer[] }>(token, '/marketers'),
-        adminGet<{ referrals: AdminReferral[] }>(token, '/referrals'),
+        adminGet<{ marketers: AdminMarketer[] }>('/marketers'),
+        adminGet<{ referrals: AdminReferral[] }>('/referrals'),
       ]);
       setList(m.marketers || []);
       setReferrals(r.referrals || []);
@@ -667,7 +670,7 @@ function Marketers({ token }: { token: string }) {
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
 
@@ -688,7 +691,7 @@ function Marketers({ token }: { token: string }) {
   const register = async () => {
     if (!name.trim()) { setMsg('Marketer name is required.'); return; }
     try {
-      const r = await adminSend(token, 'POST', '/marketers', { name: name.trim(), phone: phone.trim(), commissionPct: parseFloat(pct) || 10 });
+      const r = await adminSend('POST', '/marketers', { name: name.trim(), phone: phone.trim(), commissionPct: parseFloat(pct) || 10 });
       setMsg(`Registered ${r.marketer?.name} — code ${r.marketer?.code}. Share the portal link.`);
       setName(''); setPhone(''); setPct('10');
       load();
@@ -698,7 +701,7 @@ function Marketers({ token }: { token: string }) {
   const attribute = async () => {
     if (!refCode.trim()) { setMsg('Marketer code is required.'); return; }
     try {
-      await adminSend(token, 'POST', '/referrals', { shopName: refShop.trim(), marketerCode: refCode.trim() });
+      await adminSend('POST', '/referrals', { shopName: refShop.trim(), marketerCode: refCode.trim() });
       setMsg(`Attributed "${refShop.trim() || 'this shop'}" to ${refCode.trim().toUpperCase()}.`);
       setRefShop(''); setRefCode('');
       load();
@@ -709,7 +712,7 @@ function Marketers({ token }: { token: string }) {
     const amt = Math.round(parseFloat(payoutAmt) || 0);
     if (amt <= 0) { setMsg('Enter a payout amount.'); return; }
     try {
-      await adminSend(token, 'POST', `/marketers/${id}/payout`, { amount: amt, method: payoutMethod, reference: payoutRef || undefined });
+      await adminSend('POST', `/marketers/${id}/payout`, { amount: amt, method: payoutMethod, reference: payoutRef || undefined });
       setMsg(`Paid out ${amt.toLocaleString()} UGX.`);
       setPayoutFor(null); setPayoutAmt(''); setPayoutRef('');
       load();
@@ -718,7 +721,7 @@ function Marketers({ token }: { token: string }) {
 
   const saveRate = async (id: string) => {
     try {
-      await adminSend(token, 'PUT', `/marketers/${id}`, { commissionPct: parseFloat(editPct) || 0 });
+      await adminSend('PUT', `/marketers/${id}`, { commissionPct: parseFloat(editPct) || 0 });
       setMsg('Commission rate updated (applies to future payments).');
       setEditFor(null);
       load();
@@ -728,7 +731,7 @@ function Marketers({ token }: { token: string }) {
   const toggleActive = async (m: AdminMarketer) => {
     if (m.active && !(await confirmDialog({ title: 'Deactivate marketer', message: `Deactivate ${m.name}? They stop accruing commission.`, confirmLabel: 'Deactivate', danger: true }))) return;
     try {
-      await adminSend(token, 'PUT', `/marketers/${m.id}`, { active: !m.active });
+      await adminSend('PUT', `/marketers/${m.id}`, { active: !m.active });
       load();
     } catch (e) { setMsg((e as Error).message); }
   };
@@ -961,24 +964,57 @@ export const AdminDashboard: React.FC = () => {
 
 const AdminConsole: React.FC = () => {
   const isLocalDevelopment = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  const [token, setToken] = useState(() => {
-    try { return localStorage.getItem('boss_admin_token') || (isLocalDevelopment ? 'local-dev-admin' : ''); }
-    catch { return isLocalDevelopment ? 'local-dev-admin' : ''; }
-  });
-  const [draftToken, setDraftToken] = useState(token);
+  // The admin secret is never stored on this device: sign-in exchanges it for
+  // an httpOnly cookie the server sets (POST /api/admin/login), and every
+  // admin call below simply carries that cookie.
+  const [authed, setAuthed] = useState(false);
+  const [checking, setChecking] = useState(true);
+  const [draftToken, setDraftToken] = useState(isLocalDevelopment ? 'local-dev-admin' : '');
+  const [loginError, setLoginError] = useState<string | null>(null);
   const [openShop, setOpenShop] = useState<string | null>(null);
   const [tab, setTab] = useState<'shops' | 'console' | 'marketers' | 'billing'>('shops');
-  const { shops, loading: shopsLoading, error: shopsError, reload: reloadShops } = useAdminShops(token);
-  const { stats, loading: statsLoading, error: statsError, reload: reloadStats } = useAdminStats(token);
+  const { shops, loading: shopsLoading, error: shopsError, reload: reloadShops } = useAdminShops(authed);
+  const { stats, loading: statsLoading, error: statsError, reload: reloadStats } = useAdminStats(authed);
   const reload = () => { reloadShops(); reloadStats(); };
 
-  const saveToken = (event: React.FormEvent) => {
+  useEffect(() => {
+    let alive = true;
+    fetch(`${ADMIN_API_BASE}/shops`, { credentials: 'include' })
+      .then((res) => { if (alive && res.ok) setAuthed(true); })
+      .catch(() => {})
+      .finally(() => { if (alive) setChecking(false); });
+    return () => { alive = false; };
+  }, []);
+
+  const saveToken = async (event: React.FormEvent) => {
     event.preventDefault();
-    try { localStorage.setItem('boss_admin_token', draftToken.trim()); } catch {}
-    setToken(draftToken.trim());
+    setLoginError(null);
+    try {
+      const res = await fetch(`${ADMIN_API_BASE}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ token: draftToken.trim() }),
+      });
+      if (!res.ok) throw new Error('Admin token rejected — check SUPER_ADMIN_SECRET on the server');
+      setAuthed(true);
+      reload();
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Could not sign in');
+    }
   };
 
-  if (!token) {
+  const signOut = async () => {
+    try { await fetch(`${ADMIN_API_BASE}/logout`, { method: 'POST', credentials: 'include' }); } catch {}
+    setAuthed(false);
+    setDraftToken('');
+  };
+
+  if (checking) {
+    return <div className="min-h-screen bg-[#0A0A0A] text-zinc-400 p-8">Checking admin session…</div>;
+  }
+
+  if (!authed) {
     return (
       <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center p-6">
         <form onSubmit={saveToken} className="w-full max-w-md bg-[#141414] border border-white/10 rounded-2xl p-6">
@@ -986,7 +1022,7 @@ const AdminConsole: React.FC = () => {
           <h1 className="text-2xl font-black text-white mt-2 mb-2">Super Admin access</h1>
           <p className="text-zinc-400 text-sm mb-5">{isLocalDevelopment ? 'Local development access is available on this machine.' : 'Enter the server-configured admin token to manage shops and subscriptions.'}</p>
           <input type="password" value={draftToken} onChange={(e) => setDraftToken(e.target.value)} autoFocus className="w-full h-12 rounded-xl bg-black/40 border border-white/10 px-3 text-white outline-none focus:border-gold-brand" placeholder="Admin token" />
-          {(shopsError || statsError) && <p className="text-rose-400 text-sm mt-3">{shopsError || statsError}</p>}
+          {(loginError || shopsError || statsError) && <p className="text-rose-400 text-sm mt-3">{loginError || shopsError || statsError}</p>}
           <button className="w-full h-12 rounded-xl bg-gold-brand text-black font-black mt-5 cursor-pointer">Sign in</button>
         </form>
       </div>
@@ -998,12 +1034,11 @@ const AdminConsole: React.FC = () => {
   }
 
   if (shopsError || statsError) {
-    try { localStorage.removeItem('boss_admin_token'); } catch {}
     return (
       <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center p-6">
         <div className="w-full max-w-md bg-[#141414] border border-white/10 rounded-2xl p-6 text-center">
           <p className="text-rose-400 font-bold mb-4">{shopsError || statsError || 'Access denied'}</p>
-          <button onClick={() => setToken('')} className="h-11 px-6 bg-gold-brand text-black font-black uppercase text-xs rounded-xl cursor-pointer">Try another token</button>
+          <button onClick={() => void signOut()} className="h-11 px-6 bg-gold-brand text-black font-black uppercase text-xs rounded-xl cursor-pointer">Sign in again</button>
         </div>
       </div>
     );
@@ -1019,7 +1054,7 @@ const AdminConsole: React.FC = () => {
             <button onClick={() => { try { window.location.hash = ''; window.location.reload(); } catch {} }}
               className="h-8 px-3 bg-white/5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer text-[10px] font-black uppercase text-zinc-300" title="Back to the shop">← Back to shop</button>
             <button onClick={reload} className="p-2 bg-white/5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer" title="Refresh" aria-label="Refresh dashboard">↻</button>
-            <button onClick={() => { try { localStorage.removeItem('boss_admin_token'); } catch {} setToken(''); }}
+            <button onClick={() => void signOut()}
               className="p-2 text-xs font-black uppercase text-zinc-500 hover:text-rose-400 cursor-pointer">Sign out</button>
           </div>
         </div>
@@ -1062,7 +1097,7 @@ const AdminConsole: React.FC = () => {
                             <span className={`text-[10px] px-2 py-0.5 rounded-full font-black uppercase ${shop.status === 'active' ? 'bg-emerald-950/50 text-emerald-300' : 'bg-amber-950/50 text-amber-300'}`}>{shop.status}</span>
                           </span>
                         </button>
-                        {openShop === shop.id && <ShopActions shop={shop} token={token} onDone={reload} />}
+                        {openShop === shop.id && <ShopActions shop={shop} onDone={reload} />}
                       </div>
                     ))}
                   </div>
@@ -1077,11 +1112,11 @@ const AdminConsole: React.FC = () => {
               <p className="text-[11px] text-zinc-500 font-bold uppercase bg-black/30 border border-white/5 rounded-xl p-3">
                 This console manages this shop — register it, edit any setting, reset its PIN, suspend it.
               </p>
-              <ShopConsole token={token} />
+              <ShopConsole />
             </>
           )}
 
-          {tab === 'marketers' && <Marketers token={token} />}
+          {tab === 'marketers' && <Marketers />}
 
           {tab === 'billing' && (
             <>
@@ -1090,7 +1125,7 @@ const AdminConsole: React.FC = () => {
               </p>
               <div className="bg-[#141414] border border-white/5 rounded-2xl p-4">
                 <h2 className="text-xs font-black text-white uppercase tracking-widest mb-3">Payment claims</h2>
-                <BillingQueue token={token} />
+                <BillingQueue />
               </div>
             </>
           )}

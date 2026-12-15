@@ -1806,7 +1806,7 @@ export interface BillingClaim {
   decided_by?: string | null;
 }
 export interface BillingStatus {
-  tenant: { id: string; name: string; plan: string; status: string } | null;
+  tenant: { id: string; name: string; plan: string; status: string; trial_ends_at?: string | null; subscribed_at?: string | null } | null;
   subscription: { status: string; plan: string; current_period_end?: string | null; cancel_at_period_end?: boolean } | null;
   instructions: { momoNumber: string; momoName: string; bank: string; notes: string };
   methods: Record<string, string>;

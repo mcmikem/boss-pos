@@ -13,6 +13,7 @@ import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, valida
 import { calculateCloseTotals, normalizeExpenseCategories, categoryRenameViolation, normalizePaymentMethod, validateSettlementTransition, validateExpenseTransition, validateReference, scopeValues } from './operationsBusiness.js';
 import { PURCHASE_ORDER_STATUSES, RECEIVABLE_STATUSES, roundQuantity, expiryDateValue, normalizeOrderNumber, purchaseOrderTotals, receiptPlan, receiptSummary } from './procurementRules.js';
 import { computeAreaCloseMath, checkCloseGate, buildShopRollup, rollupAreaInputs, buildAreaSummaryRecord, buildCloseFingerprint, legacyCountedFromTotals } from './closeMath.js';
+import { PLANS as BILLING_PLANS, planForAmount, verifyFlutterwaveSignature, verifyStripeSignature } from './billingRails.js';
 
 const app = express();
 app.use((req, res, next) => {
@@ -20,7 +21,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Request-Id', req.id);
   next();
 });
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '10mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 
 const DATABASE_URL = process.env.DATABASE_URL;
 // Neon cold starts (free tier pauses after idle) can take 10-12s. The default
@@ -7716,12 +7717,9 @@ app.post('/api/subscription', requireSuperAdmin, asHandler(async (req, res) => {
 // GET /api/plans - list available subscription plans
 app.get('/api/plans', asHandler(async (req, res) => {
   // Ugandan shops pay in shillings; keep the USD price as the reference.
-  const plans = [
-    { key: 'starter', name: 'Starter', price: 20, priceUgx: 80000, features: ['offline mode', '1 till', 'daily close + credit book'] },
-    { key: 'growth', name: 'Growth', price: 45, priceUgx: 180000, features: ['everything in Starter', 'up to 3 tills', 'recipes + production plans', 'priority support'] },
-    { key: 'scale', name: 'Scale', price: 90, priceUgx: 360000, features: ['unlimited tills', 'multi-branch', 'full API access', 'dedicated support'] }
-  ];
-  res.json({ plans });
+  // The catalogue lives in billingRails.js so the automatic rails and this
+  // endpoint can never disagree about what a plan costs.
+  res.json({ plans: BILLING_PLANS });
 }));
 
 // --------------------------------------------
@@ -7751,7 +7749,7 @@ function billingInstructions() {
 // instructions, and its own claims (pending first, then the last few decided).
 app.get('/api/billing/status', requireManager, asHandler(async (req, res) => {
   const tenantId = process.env.APP_TENANT_ID || 'imac-default';
-  const tenant = await sql`SELECT id, name, plan, status FROM tenants WHERE id = ${tenantId}`;
+  const tenant = await sql`SELECT id, name, plan, status, trial_ends_at, subscribed_at FROM tenants WHERE id = ${tenantId}`;
   const subscription = await sql`SELECT id, status, plan, current_period_end, cancel_at_period_end FROM subscriptions WHERE tenant_id = ${tenantId}`;
   const claims = await sql`SELECT id, amount, method, reference, note, status, created_at, decided_at, decided_by FROM billing_claims WHERE tenant_id = ${tenantId} ORDER BY created_at DESC LIMIT 20`;
   res.json({
@@ -7803,10 +7801,11 @@ app.post('/api/admin/billing/claims/:id/approve', requireSuperAdmin, asHandler(a
   let paymentId = null;
   if (claim.payment_log_id) paymentId = claim.payment_log_id;
   else paymentId = await recordShopPayment(claim.tenant_id, claim.amount, claim.method, claim.reference || `claim:${claim.id}`);
+  const activatedPlan = await activatePlanForAmount(claim.tenant_id, claim.amount).catch(() => null);
   await sql`UPDATE billing_claims SET status='approved', decided_by='super-admin', decided_at=NOW(), payment_log_id=${paymentId} WHERE id=${claim.id}`;
-  await audit('billing.approve', `Claim ${claim.id}: ${claim.amount} ${claim.method} from ${claim.tenant_id}`, null, { paymentId });
+  await audit('billing.approve', `Claim ${claim.id}: ${claim.amount} ${claim.method} from ${claim.tenant_id}`, null, { paymentId, activatedPlan });
   const fresh = await sql`SELECT * FROM billing_claims WHERE id=${claim.id}`;
-  res.json({ claim: fresh[0], paymentId });
+  res.json({ claim: fresh[0], paymentId, activatedPlan });
 }));
 
 // POST /api/admin/billing/claims/:id/reject - the money did not arrive. The
@@ -7820,6 +7819,62 @@ app.post('/api/admin/billing/claims/:id/reject', requireSuperAdmin, asHandler(as
   await audit('billing.reject', `Claim ${claim.id}: ${claim.amount} ${claim.method} from ${claim.tenant_id}`);
   const fresh = await sql`SELECT * FROM billing_claims WHERE id=${claim.id}`;
   res.json({ claim: fresh[0] });
+}));
+
+// --------------------------------------------
+// AUTOMATIC RAILS (optional): verified webhooks that record the payment and
+// activate the plan the amount buys. Dormant until the operator configures
+// the rail secrets in env — the manual claim rail above always works. A
+// webhook replay finds its payment_log reference and answers duplicate
+// instead of extending the period twice.
+// --------------------------------------------
+
+async function recordRailPayment({ method, reference, amount, currency }) {
+  const tenantId = process.env.APP_TENANT_ID || 'imac-default';
+  const ref = String(reference || '').slice(0, 255);
+  if (ref) {
+    const prior = await sql`SELECT id FROM payment_log WHERE reference = ${ref} AND method = ${method} LIMIT 1`;
+    if (prior.length) return { duplicate: true, paymentId: prior[0].id, activatedPlan: null };
+  }
+  const paymentId = await recordShopPayment(tenantId, amount, method, ref);
+  const activatedPlan = paymentId ? await activatePlanForAmount(tenantId, amount, currency).catch(() => null) : null;
+  await audit('billing.rail_payment', `${method} ${amount} ref ${ref} -> ${activatedPlan || 'no plan'}`, null, { paymentId, activatedPlan });
+  return { duplicate: false, paymentId, activatedPlan };
+}
+
+app.post('/api/billing/webhooks/flutterwave', asHandler(async (req, res) => {
+  const secret = process.env.FLUTTERWAVE_WEBHOOK_SECRET || '';
+  if (!secret) return res.status(503).json({ error: 'Flutterwave rail is not configured', code: 'RAIL_NOT_CONFIGURED' });
+  if (!verifyFlutterwaveSignature(req.headers['verif-hash'], secret)) return res.status(401).json({ error: 'Invalid webhook signature', code: 'INVALID_SIGNATURE' });
+  const body = req.body || {};
+  const data = body.data || {};
+  if (body.event !== 'charge.completed' || data.status !== 'successful') return res.json({ received: true, ignored: true });
+  if (String(data.currency || 'UGX').toUpperCase() !== 'UGX') return res.json({ received: true, ignored: true, reason: 'currency' });
+  const amount = Math.round(Number(data.amount) || 0);
+  const result = await recordRailPayment({ method: 'flutterwave', reference: data.flw_ref || data.tx_ref || '', amount, currency: 'UGX' });
+  res.json({ received: true, ...result });
+}));
+
+app.post('/api/billing/webhooks/stripe', asHandler(async (req, res) => {
+  const secret = process.env.STRIPE_WEBHOOK_SECRET || '';
+  if (!secret) return res.status(503).json({ error: 'Stripe rail is not configured', code: 'RAIL_NOT_CONFIGURED' });
+  const rawBody = req.rawBody;
+  if (!rawBody || !verifyStripeSignature(rawBody, req.headers['stripe-signature'], secret)) return res.status(401).json({ error: 'Invalid webhook signature', code: 'INVALID_SIGNATURE' });
+  const body = req.body || {};
+  const obj = body.data?.object || {};
+  let amount = 0;
+  let reference = '';
+  if (body.type === 'payment_intent.succeeded') {
+    amount = Math.round((Number(obj.amount_received ?? obj.amount) || 0) / 100);
+    reference = obj.id || '';
+  } else if (body.type === 'checkout.session.completed' && obj.payment_status === 'paid') {
+    amount = Math.round((Number(obj.amount_total) || 0) / 100);
+    reference = obj.payment_intent || obj.id || '';
+  } else {
+    return res.json({ received: true, ignored: true });
+  }
+  const result = await recordRailPayment({ method: 'stripe', reference, amount, currency: 'USD' });
+  res.json({ received: true, ...result });
 }));
 
 // POST /api/tenant - update tenant name/plan (admin use)
@@ -7875,21 +7930,70 @@ app.post('/api/onboard', requireManager, asHandler(async (req, res) => {
 // ADMIN ROUTES - Super admin functions
 // --------------------------------------------
 
+function adminSecretKey() {
+  return process.env.SUPER_ADMIN_SECRET || 'local-dev-admin';
+}
+
+function adminCookieValue(expSeconds) {
+  const sig = createHmac('sha256', adminSecretKey()).update(`boss-admin:${expSeconds}`).digest('base64url');
+  return `${expSeconds}.${sig}`;
+}
+
+function adminCookieValid(req) {
+  try {
+    const raw = String(req.headers.cookie || '');
+    const match = raw.split(';').map((p) => p.trim()).find((p) => p.startsWith('boss_admin='));
+    if (!match) return false;
+    const value = decodeURIComponent(match.slice('boss_admin='.length));
+    const dot = value.indexOf('.');
+    if (dot < 0) return false;
+    const exp = Number(value.slice(0, dot));
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+    const expected = createHmac('sha256', adminSecretKey()).update(`boss-admin:${exp}`).digest('base64url');
+    const a = Buffer.from(value.slice(dot + 1));
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
+  } catch { return false; }
+}
+
 function requireSuperAdmin(req, res, next) {
   const configured = process.env.SUPER_ADMIN_SECRET;
   const localDevToken = 'local-dev-admin';
   const isLoopback = req.hostname === 'localhost' || req.hostname === '127.0.0.1';
   if (!configured && process.env.NODE_ENV !== 'production' && isLoopback) {
-    if (req.headers['x-admin-token'] === localDevToken) return next();
+    if (req.headers['x-admin-token'] === localDevToken || adminCookieValid(req)) return next();
     return res.status(401).json({ error: 'Use local development admin access' });
   }
   if (!configured) return res.status(503).json({ error: 'Super admin access is not configured' });
+  if (adminCookieValid(req)) return next();
   const supplied = String(req.headers['x-admin-token'] || '');
   const a = Buffer.from(supplied);
   const b = Buffer.from(configured);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(401).json({ error: 'Super admin authentication required' });
   next();
 }
+
+// The admin console signs in here and receives an httpOnly cookie (12h,
+// HMAC-signed with the admin secret) instead of keeping the server secret in
+// localStorage, where any script on the origin could read it. The
+// x-admin-token header still works for scripts, curl and the test suite.
+app.post('/api/admin/login', asHandler(async (req, res) => {
+  const configured = process.env.SUPER_ADMIN_SECRET;
+  const supplied = String(req.body?.token || req.headers['x-admin-token'] || '');
+  const isLoopback = req.hostname === 'localhost' || req.hostname === '127.0.0.1';
+  const devOk = !configured && process.env.NODE_ENV !== 'production' && isLoopback && supplied === 'local-dev-admin';
+  const secretOk = Boolean(configured) && supplied.length === configured.length && timingSafeEqual(Buffer.from(supplied), Buffer.from(configured));
+  if (!devOk && !secretOk) return res.status(401).json({ error: 'Super admin authentication required' });
+  const exp = Math.floor(Date.now() / 1000) + 12 * 60 * 60;
+  const secure = req.secure || String(req.headers['x-forwarded-proto'] || '') === 'https';
+  res.setHeader('Set-Cookie', `boss_admin=${encodeURIComponent(adminCookieValue(exp))}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${12 * 60 * 60}${secure ? '; Secure' : ''}`);
+  res.json({ ok: true });
+}));
+
+app.post('/api/admin/logout', asHandler(async (req, res) => {
+  res.setHeader('Set-Cookie', 'boss_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+  res.json({ ok: true });
+}));
 
 // GET /api/admin/shops - list all shops with subscription status
 app.get('/api/admin/shops', requireSuperAdmin, asHandler(async (req, res) => {
@@ -7951,6 +8055,27 @@ app.post('/api/admin/shop/:tenantId/cancel', requireSuperAdmin, asHandler(async 
 // cut. Shared by the super-admin manual entry and by billing-claim approval so
 // both paths pay the marketer the same way and neither can double-insert a
 // reference. Returns the inserted payment id, or null when it was not recorded.
+// A confirmed payment buys the highest plan its amount covers and extends
+// the paid period by 30 days from the later of now / current period end, so
+// renewing early never loses already-paid days. Returns the plan key, or
+// null when the amount buys nothing.
+async function activatePlanForAmount(tenantId, amount, currency = 'UGX') {
+  const plan = planForAmount(amount, currency);
+  if (!plan) return null;
+  const tid = String(tenantId);
+  const sub = await sql`SELECT current_period_end FROM subscriptions WHERE tenant_id = ${tid}`;
+  const now = new Date();
+  const currentEnd = sub[0]?.current_period_end ? new Date(sub[0].current_period_end) : null;
+  const base = currentEnd && currentEnd > now ? currentEnd : now;
+  const periodEnd = new Date(base.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const updated = await sql`UPDATE subscriptions SET plan=${plan.key}, status='active', current_period_end=${periodEnd} WHERE tenant_id = ${tid} RETURNING id`;
+  if (!updated.length) {
+    await sql`INSERT INTO subscriptions (id, tenant_id, status, plan, current_period_end) VALUES (gen_random_uuid(), ${tid}, 'active', ${plan.key}, ${periodEnd})`;
+  }
+  await sql`UPDATE tenants SET plan=${plan.key} WHERE id = ${tid}`;
+  return plan.key;
+}
+
 async function recordShopPayment(tenantId, amount, method, reference) {
   const num = Math.round(Number(amount) || 0);
   if (!(num > 0) || !method) return null;
@@ -7976,9 +8101,10 @@ app.post('/api/admin/shop/:tenantId/payment', requireSuperAdmin, asHandler(async
   const { amount, method, reference } = req.body || {};
   const tenantId = req.params.tenantId;
   const paymentId = await recordShopPayment(tenantId, amount, method, reference);
-  if (paymentId) await audit('admin.payment', `Manual payment ${amount} ${method} from ${tenantId}`);
+  const activatedPlan = paymentId ? await activatePlanForAmount(tenantId, amount).catch(() => null) : null;
+  if (paymentId) await audit('admin.payment', `Manual payment ${amount} ${method} from ${tenantId}`, null, { paymentId, activatedPlan });
   const tenant = await sql`SELECT id, name, plan, status FROM tenants WHERE id = ${tenantId}`;
-  res.json({ tenant: tenant[0], paymentId });
+  res.json({ tenant: tenant[0], paymentId, activatedPlan });
 }));
 
 // --------------------------------------------
