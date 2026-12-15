@@ -5,10 +5,19 @@ import {
   checkCloseGate,
   buildShopRollup,
   NOT_COUNTED_REASONS,
+  NOT_COUNTED_REASON_LABELS,
+  notCountedReasonLabel,
   isNotCountedReason,
   type CloseCashInput,
   type ShopRollupArea,
 } from './closeMath';
+// The server twin: its labels build the canonical summary line the owner
+// reads, so the two lists must never drift apart.
+import {
+  NOT_COUNTED_REASONS as SERVER_REASONS,
+  NOT_COUNTED_REASON_LABELS as SERVER_LABELS,
+  notCountedReasonLabel as serverNotCountedReasonLabel,
+} from '../../api/closeMath.js';
 import { computeDayCash } from './cashflow';
 
 interface Vectors {
@@ -91,5 +100,14 @@ describe('closeMath shared vectors', () => {
     expect(NOT_COUNTED_REASONS).toEqual(['owner_banked', 'drawer_locked', 'phone_shared', 'other']);
     expect(isNotCountedReason('other')).toBe(true);
     expect(isNotCountedReason('cash gone')).toBe(false);
+  });
+
+  it('reasons and labels match the server twin exactly', () => {
+    expect(NOT_COUNTED_REASONS).toEqual(SERVER_REASONS);
+    expect(NOT_COUNTED_REASON_LABELS).toEqual(SERVER_LABELS);
+    for (const reason of NOT_COUNTED_REASONS) {
+      expect(notCountedReasonLabel(reason), reason).toBe(serverNotCountedReasonLabel(reason));
+    }
+    expect(notCountedReasonLabel('cash gone')).toBe('');
   });
 });
