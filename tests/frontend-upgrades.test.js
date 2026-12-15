@@ -2236,3 +2236,15 @@ test('the Cloudflare deploy stamps /api/version so the update banner can fire th
   assert.match(server, /from '\.\/buildInfo\.js'/);
   assert.match(server, /GENERATED_BUILD_COMMIT !== 'dev' \? GENERATED_BUILD_COMMIT/);
 });
+
+test('Regulars shows what customers owe, from real credit balances', () => {
+  const customers = read('src/components/Customers.tsx');
+  const util = read('src/utils/customers.ts');
+  // statsFor used to return a hardcoded outstanding: 0, so no screen could
+  // ever show a debt figure for a regular.
+  assert.equal(/outstanding: 0 \}/.test(util), false);
+  assert.match(util, /s\.outstandingAmount != null/);
+  assert.match(util, /paymentMethod === 'Credit \/ Book'/);
+  assert.match(customers, /Customers owe you/);
+  assert.match(customers, /Owes \{formatCurrency\(stats\.outstanding\)\}/);
+});

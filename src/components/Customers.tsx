@@ -46,6 +46,17 @@ export default function Customers({ sales, products, customers, onSaveCustomer, 
   }, [list, sales, search]);
 
   const subscribed = useMemo(() => list.filter(c => c.subscribed && c.phone), [list]);
+
+  // What regulars still owe on credit sales, in one figure at the top.
+  const { totalOwed, debtorCount } = useMemo(() => {
+    let owed = 0;
+    let debtors = 0;
+    for (const c of list) {
+      const o = statsFor(c.name, sales).outstanding;
+      if (o > 0) { owed += o; debtors += 1; }
+    }
+    return { totalOwed: owed, debtorCount: debtors };
+  }, [list, sales]);
   const freshStock = useMemo(() => {
     return [...products]
       .filter(p => !p.isService)
@@ -134,6 +145,18 @@ export default function Customers({ sales, products, customers, onSaveCustomer, 
           className="w-full bg-zinc-900 border border-white/5 text-white h-11 px-4 rounded-xl text-sm outline-none focus:border-gold-brand" />
       </div>
 
+      {totalOwed > 0 && (
+        <div className="mx-4 mb-1 rounded-2xl border border-rose-800/40 bg-rose-950/25 p-3.5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[10px] font-black text-rose-300 uppercase tracking-widest">Customers owe you</p>
+            <p className="text-lg font-black text-white font-display tabular-nums">{formatCurrency(totalOwed)}</p>
+          </div>
+          <p className="text-[11px] text-zinc-400 font-bold text-right shrink-0">
+            {debtorCount} regular{debtorCount !== 1 ? 's' : ''}<br />still to pay
+          </p>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-4 pt-2 space-y-2">
         {filtered.length === 0 && (
           <div className="text-center py-10">
@@ -156,6 +179,9 @@ export default function Customers({ sales, products, customers, onSaveCustomer, 
                 </p>
               </button>
               <div className="flex items-center gap-1.5 shrink-0">
+                {stats.outstanding > 0 && (
+                  <span className="text-[10px] font-black text-rose-300 bg-rose-950/40 border border-rose-800/40 rounded-lg px-2 py-1 tabular-nums">Owes {formatCurrency(stats.outstanding)}</span>
+                )}
                 {(c.discountPct || 0) > 0 && (
                   <span className="text-[10px] font-black text-purple-300 bg-purple-950/40 border border-purple-800/40 rounded-lg px-2 py-1">−{c.discountPct}%</span>
                 )}

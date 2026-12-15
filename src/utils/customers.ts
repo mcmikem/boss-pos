@@ -53,14 +53,23 @@ export function statsFor(name: string, sales: Sale[]): CustomerStats {
   let visits = 0;
   let totalSpent = 0;
   let lastVisit: string | null = null;
+  let outstanding = 0;
   for (const s of sales) {
     if ((s.customerName || '').trim().toLowerCase() !== n) continue;
     if (!isLiveSale(s)) continue;
     visits += 1;
     totalSpent += s.total || 0;
     if (!lastVisit || s.timestamp > lastVisit) lastVisit = s.timestamp;
+    // What this regular still owes on credit sales. The server's seller-safe
+    // outstandingAmount wins when present (raw payment history stays
+    // manager-only); otherwise total minus what collections recorded.
+    if (s.paymentMethod === 'Credit / Book') {
+      outstanding += s.outstandingAmount != null
+        ? Math.max(0, Number(s.outstandingAmount) || 0)
+        : Math.max(0, (s.total || 0) - (Number(s.paidAmount) || 0));
+    }
   }
-  return { visits, totalSpent, lastVisit, outstanding: 0 };
+  return { visits, totalSpent, lastVisit, outstanding };
 }
 
 // Uganda phone → wa.me digits (shared with serviceSale's version for jobs).
