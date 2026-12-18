@@ -43,6 +43,7 @@ function Page({ title, children }: { title: string; children: ReactNode }) {
     <main className="fixed inset-0 z-[200] overflow-y-auto bg-[#0A0A0A] px-4 py-8">
       <div className="mx-auto w-full max-w-sm space-y-3">
         <p className="text-gold-brand text-xs font-black uppercase tracking-[0.3em] text-center">Boss POS</p>
+        <img src="/icon.svg" alt="BOSS POS" className="w-16 h-16 mx-auto" />
         <h1 className="text-xl font-black text-white text-center">{title}</h1>
         {children}
       </div>

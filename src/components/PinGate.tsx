@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Lock, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { readLockLog, isRapidRelock } from '../utils/locklog';
 import { readLastCrash } from './ErrorBoundary';
 
@@ -98,9 +98,7 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
 
   return (
     <div className="fixed inset-0 bg-[#0A0A0A] z-[200] flex flex-col items-center justify-center p-6 overflow-y-auto">
-      <div className="w-16 h-16 rounded-full bg-gold-brand/10 border border-gold-brand/30 flex items-center justify-center mb-6">
-        <Lock className="w-7 h-7 text-gold-brand" />
-      </div>
+      <img src="/icon.svg" alt="BOSS POS" className="w-16 h-16 mb-6" />
       <h1 className="text-lg font-black text-white uppercase tracking-wider mb-1">{shopName}</h1>
       {candidates?.length ? (
         <>
