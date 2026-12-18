@@ -4,7 +4,7 @@ import type { Expense, Product } from '../types';
 import { t } from '../utils/i18n';
 import QuickExpenseModal from './QuickExpenseModal';
 import ExpenseDetailModal from './ExpenseDetailModal';
-import { localDayKey, localMonthKey, todayLocalKey } from '../utils/dates';
+import { localDayKey, localMonthKey, todayLocalKey, formatDate } from '../utils/dates';
 import { pushNotice } from '../utils/notifications';
 import { MoneyHero, MoneyStat } from './Design';
 
@@ -319,7 +319,7 @@ export default function Expenses({
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-white uppercase truncate">{exp.description}</p>
                     <p className="text-xs text-zinc-500 font-bold mt-0.5 uppercase truncate">
-                      {exp.category} • {new Date(exp.timestamp).toLocaleDateString()} • {exp.staffName ? exp.staffName : 'unattributed'} • tap for receipt
+                      {exp.category} • {formatDate(exp.timestamp)} • {exp.staffName ? exp.staffName : 'unattributed'} • tap for receipt
                     </p>
                   </div>
                 </div>

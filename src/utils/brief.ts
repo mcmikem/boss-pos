@@ -1,4 +1,5 @@
-import type { Sale, CreditEat, Product } from '../types';
+import type { Sale, CreditEat, CreditPayment, Product } from '../types';
+import { creditSalesTotal } from './creditSales';
 import { expiryStatus } from './dates';
 import { isLiveSale } from './saleStatus';
 
@@ -25,6 +26,11 @@ export function outstandingCredit(creditEats: CreditEat[]): number {
   return creditEats
     .filter(e => !e.paid)
     .reduce((s, e) => s + Math.max(0, (e.total || 0) - (e.paidAmount || 0)), 0);
+}
+
+/** Everything customers owe: the credit book plus unpaid credit sales. */
+export function totalOwedToShop(creditEats: CreditEat[], sales: Sale[], payments: CreditPayment[] = []): number {
+  return outstandingCredit(creditEats) + creditSalesTotal(sales, payments);
 }
 
 export function lowStockCount(products: Product[]): number {

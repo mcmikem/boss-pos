@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, useCallback, Suspense, type Dispatch, type SetStateAction } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback, Suspense, type Dispatch, type SetStateAction , type ReactNode } from 'react';
 import { flatMap } from '../utils/arrays';
 import { lazyRetry } from '../utils/lazyRetry';
 import { 
@@ -6,8 +6,7 @@ import {
   Coins, Smartphone, UserCheck, Percent, User,
   Barcode, Wallet, ChefHat, ArrowRightLeft, Scissors, X, Palette, Zap, RotateCcw,
   CalendarCheck, Wrench, FileText, Star, Footprints, Ellipsis, Sunrise, Printer, Split, Flame,
-  PauseCircle
-} from 'lucide-react';
+  PauseCircle, ReceiptText } from 'lucide-react';
 import { Product, Sale, SaleItem, Expense, Quote, StoreSettings, ProductionRegister, WastageLog, SplitTender, Booking, RepairJob, SaleSaveResult, CreditEat, IngredientSource } from '../types';
 import { nextOrderNumber, quoteApi, bookingApi, repairJobApi, productionPlanApi } from '../api';
 import { reconcileCartPrices } from '../utils/cart';
@@ -19,6 +18,12 @@ import CustomChargeModal from './CustomChargeModal';
 import ServiceQtyModal from './ServiceQtyModal';
 import ConfirmSaleModal, { type ConfirmSaleResult } from './ConfirmSaleModal';
 import { confirmDialog, promptDialog } from './Dialog';
+import { billApi } from '../api';
+import { billTotal, mergeBillLines, type OpenBill } from '../utils/openBills';
+import { kitchenSlip } from '../utils/floor';
+import { printReceiptContent } from '../utils/receipt';
+import { formatTime } from '../utils/dates';
+import PayPartModal from './PayPartModal';
 import type { TriggerToast } from './Toast';
 import CashTransferModal from './CashTransferModal';
 import Customers from './Customers';
@@ -140,6 +145,8 @@ interface SalesProps {
   wastageLogs?: WastageLog[];
   onGoToStock?: () => void;
   onGoClose?: () => void;
+  // Cashiers sell; what the shop earns is for the manager.
+  hideProfit?: boolean;
   // The credit book, so the Today screen can say who owes — and take a tap to it.
   creditEats?: CreditEat[];
   // Money set aside at close for tomorrow's ingredients. The kitchen spends it
@@ -149,7 +156,6 @@ interface SalesProps {
   // Blind cashier close: Eatery money figures render masked.
   hideMoney?: boolean;
   simple?: boolean;
-  hideGuide?: boolean;
   onRequirePin?: (message: string) => Promise<boolean>;
   showTradeQuestion?: boolean;
   onSaveTrades?: (trades: string[]) => void;
@@ -206,17 +212,20 @@ const SEARCH_SYNONYMS: Record<string, string> = {
 };
 const applySynonyms = (q: string) => q.split(' ').map(w => SEARCH_SYNONYMS[w] || w).join(' ');
 
-// Demo stock (#2): practice catalog for brand-new tills. Never persisted —
-// demo checkouts are simulated, so trying can't pollute real reports.
-const DEMO_PRODUCTS: Product[] = [
-  { id: 'demo-chapati', name: 'Chapati', category: 'Eatery', cost: 250, price: 500, stockQty: 50, lowStockThreshold: 10 },
-  { id: 'demo-rolex', name: 'Rolex', category: 'Eatery', cost: 1200, price: 2000, stockQty: 30, lowStockThreshold: 5 },
-  { id: 'demo-soda', name: 'Coca-Cola 500ml', category: 'Drinks', cost: 1292, price: 1700, stockQty: 40, lowStockThreshold: 8 },
-  { id: 'demo-samosa', name: 'Samosa', category: 'Eatery', cost: 550, price: 1000, stockQty: 25, lowStockThreshold: 5 },
-];
+/** Sales at or above this ask for one more look before they are booked. */
+const CONFIRM_FROM_UGX = 100_000;
+
+/** The notes a Ugandan customer actually hands over, from the exact figure up. */
+function cashChoices(total: number): number[] {
+  if (total <= 0) return [];
+  const values = new Set<number>([total]);
+  [1000, 2000, 5000, 10000, 20000, 50000, 100000].forEach(n => { if (n > total) values.add(n); });
+  if (total > 5000) values.add(Math.ceil(total / 5000) * 5000);
+  return Array.from(values).sort((a, b) => a - b).slice(0, 6);
+}
 
 export default function Sales({
-  products, onAddSale, onUpdateProduct, formatCurrency, cart, setCart, triggerToast, settings, onAddExpense, canEditPrices, onRequestManagerSignIn, expenseCategories = ['Stock Purchase', 'Utilities', 'Labor', 'Rent', 'Transport', 'Supplies'], isQuickSale, setIsQuickSale,   categories, staffName, onSaveCustomProduct, onUndoSale, tillBranch, draftScope, cartDraftReady = false,   productionRegisters = [], onAddProduction, onDeleteProduction, salesHistory = [], wastageLogs = [], onGoToStock, onGoClose, creditEats = [], ingredientBudgetToday, onRecordIngredientTopUp, hideMoney = false, simple = false, onRequirePin, hideGuide = false, showTradeQuestion = false, onSaveTrades, onDismissTradeQuestion, availableDepartments = [],
+  products, onAddSale, onUpdateProduct, formatCurrency, cart, setCart, triggerToast, settings, onAddExpense, canEditPrices, onRequestManagerSignIn, expenseCategories = ['Stock Purchase', 'Utilities', 'Labor', 'Rent', 'Transport', 'Supplies'], isQuickSale, setIsQuickSale,   categories, staffName, onSaveCustomProduct, onUndoSale, tillBranch, draftScope, cartDraftReady = false,   productionRegisters = [], onAddProduction, onDeleteProduction, salesHistory = [], wastageLogs = [], onGoToStock, onGoClose, hideProfit, creditEats = [], ingredientBudgetToday, onRecordIngredientTopUp, hideMoney = false, simple = false, onRequirePin, showTradeQuestion = false, onSaveTrades, onDismissTradeQuestion, availableDepartments = [],
   customers = [], onSaveCustomer, onDeleteCustomer,
 }: SalesProps) {
   const effectiveDraftScope = useMemo<CheckoutDraftScope>(() => ({
@@ -278,23 +287,108 @@ export default function Sales({
     savePendingSale(sale);
     return savePendingSaleAsync(sale, pendingScope);
   };
+  // Table bills are held on the server so the waiter who took the order and the
+  // cashier who takes the money see the same one. The phone-only list below is
+  // the fallback for when there is no network.
+  const billBranch = parkedScope?.branch ?? '';
+  const [bills, setBills] = useState<OpenBill[]>([]);
+  const billNameRef = useRef('');
+  useEffect(() => { if (cart.length === 0) billNameRef.current = ''; }, [cart.length]);
+  const loadBills = useCallback(async () => {
+    try {
+      const list = await billApi.list(billBranch);
+      if (Array.isArray(list)) setBills(list);
+    } catch { /* keep the last list; saving and opening report their own errors */ }
+  }, [billBranch]);
+  const newWriteId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const savingBillRef = useRef(false);
+
   const parkCurrent = async () => {
-    if (cart.length === 0) return;
-    // Clear asks before it throws the cart away. Park threw it away too, behind
-    // a typed name and no question — so the button that looked safer was the
-    // one that did more.
-    if (!(await confirmDialog({
+    if (cart.length === 0 || savingBillRef.current) return;
+    const openNames = bills.map(b => b.name).join(', ');
+    const name = await promptDialog({
       title: 'Park this sale?',
-      message: `${cart.length} line${cart.length !== 1 ? 's' : ''} will be taken off the screen and kept under a name. Nothing is charged.`,
-      confirmLabel: 'Park it',
-    }))) return;
-    const name = await promptDialog({ title: 'Park sale', message: 'Park this sale under which name?', defaultValue: customerName || '', placeholder: 'Customer name' });
+      message: `Save it under a table or customer name. Nothing is charged.${openNames ? ` A name already open gets these items added: ${openNames}` : ''}`,
+      defaultValue: billNameRef.current || customerName || '',
+      placeholder: 'e.g. Table 4',
+    });
     if (name === null) return;
-    setParked(parkCart({ name: name.trim() || `Customer ${parked.length + 1}`, items: cart, paymentMethod, customerName }, parkedScope));
-    setPendingRecovery(null);
-    clearPending();
-    setCart([]);
-    triggerToast('Sale parked — tap it under Held to sell it', 'success');
+    const label = name.trim() || `Customer ${bills.length + parked.length + 1}`;
+    const clearCart = () => { setPendingRecovery(null); clearPending(); setCart([]); setIsMobileCartOpen(false); };
+    savingBillRef.current = true;
+    try {
+      const ordered = cart;
+      await billApi.save({ name: label, items: ordered, customerName, branch: billBranch, staffName, writeId: newWriteId() });
+      clearCart();
+      // Only the round just ordered goes to the kitchen, not the whole bill.
+      triggerToast(`${label} saved. Every phone can open it.`, 'success', {
+        label: 'Kitchen slip',
+        onClick: () => { printReceiptContent(kitchenSlip(label, ordered, staffName || '', formatTime(new Date().toISOString()))); },
+      });
+      void loadBills();
+    } catch (error) {
+      // Only a dead network falls back to this phone. A refusal from the server
+      // keeps the cart on screen so the order is not lost.
+      const status = (error as { status?: number }).status;
+      // A server that cannot keep shared bills holds it here too, as before.
+      if (status === 0 || status === undefined || status >= 500) {
+        setParked(parkCart({ name: label, items: cart, paymentMethod, customerName }, parkedScope));
+        clearCart();
+        triggerToast(`${label} is kept on this phone only — tap it under Held to sell it`, 'info');
+      } else {
+        triggerToast(`Bill not saved: ${(error as Error).message}`, 'error');
+      }
+    } finally {
+      savingBillRef.current = false;
+    }
+  };
+
+  const [payingPart, setPayingPart] = useState(false);
+  const canPayPart = () => !simpleTill && cart.reduce((n, i) => n + i.qty, 0) >= 2;
+  const payPart = async (payNow: SaleItem[], rest: SaleItem[]) => {
+    setPayingPart(false);
+    const name = billNameRef.current || await promptDialog({ title: 'Pay part', message: 'Keep the rest of the bill under which name?', defaultValue: customerName || '', placeholder: 'e.g. Table 4' });
+    if (!name?.trim() || savingBillRef.current) return;
+    savingBillRef.current = true;
+    try {
+      // Saved first: if the server refuses, the cart is left whole.
+      await billApi.save({ name: name.trim(), items: rest, customerName, branch: billBranch, staffName, writeId: newWriteId() });
+      billNameRef.current = name.trim();
+      setCart(payNow);
+      triggerToast(`The rest is saved on ${name.trim()}`, 'success');
+      void loadBills();
+    } catch (error) {
+      triggerToast(`Could not split the bill: ${(error as Error).message}`, 'error');
+    } finally {
+      savingBillRef.current = false;
+    }
+  };
+
+  const openBill = async (bill: OpenBill) => {
+    if (cart.length > 0 && !(await confirmDialog({ title: 'Replace cart', message: `Replace what is in the cart with ${bill.name}'s bill?`, confirmLabel: 'Replace' }))) return;
+    try {
+      const taken = await billApi.take(bill.id, newWriteId());
+      const { cart: fresh, changed } = reconcileCartPrices(mergeBillLines(taken.items), products);
+      setPendingRecovery(null);
+      clearPending();
+      setCart(fresh);
+      billNameRef.current = taken.name;
+      setCustomerName(taken.customerName || '');
+      triggerToast(changed ? `${taken.name} opened — prices updated to today's` : `${taken.name} opened. Save it again if they are not paying yet.`, 'info');
+    } catch (error) {
+      triggerToast((error as Error).message || 'Could not open the bill', 'error');
+    }
+    void loadBills();
+  };
+
+  const discardBill = async (bill: OpenBill) => {
+    if (!(await confirmDialog({ title: `Remove ${bill.name}?`, message: `${formatCurrency(billTotal(bill.items))} will be thrown away unpaid. This is recorded.`, confirmLabel: 'Remove' }))) return;
+    try {
+      await billApi.discard(bill.id, newWriteId());
+    } catch (error) {
+      triggerToast((error as Error).message || 'Could not remove the bill', 'error');
+    }
+    void loadBills();
   };
   // Parked-cart age so stale holds (yesterday's prices, forgotten names)
   // get recalled or dropped instead of lingering forever.
@@ -329,8 +423,16 @@ export default function Sales({
   // it. So the moment you parked a half-built sale and the cart emptied, the
   // way back to it disappeared — and the toast even said "recall it from the
   // cart". One tap here instead, on the screen she is actually looking at.
-  const renderHeldStrip = () => (parked.length > 0 && !simpleTill) ? (
+  const renderHeldStrip = () => (parked.length + bills.length > 0 && !simpleTill) ? (
     <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none" aria-label="Held sales">
+      {bills.map(b => (
+        <button key={b.id} onClick={() => openBill(b)}
+          className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-gold-brand/10 border border-gold-brand/40 text-zinc-200 text-xs font-black whitespace-nowrap active:scale-95 transition-all cursor-pointer shrink-0 min-h-[44px]">
+          <ReceiptText className="w-3.5 h-3.5 text-gold-brand" />
+          {b.name} • {formatCurrency(billTotal(b.items))}
+          <span className="text-[10px] font-bold text-zinc-500">{parkedAge(b.createdAt)}</span>
+        </button>
+      ))}
       {parked.map(p => (
         <button key={p.id} onClick={() => recallParked(p.id)}
           className="flex items-center gap-2 pl-3 pr-3 py-2.5 rounded-xl bg-white/5 border border-white/15 text-zinc-200 text-xs font-black whitespace-nowrap active:scale-95 transition-all cursor-pointer shrink-0 min-h-[44px]">
@@ -342,9 +444,21 @@ export default function Sales({
     </div>
   ) : null;
 
-  const renderParkedRows = () => (parked.length > 0 && !simpleTill) ? (
+  const renderParkedRows = () => (parked.length + bills.length > 0 && !simpleTill) ? (
     <div className="space-y-1.5">
-      <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Parked ({parked.length})</p>
+      <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Open bills ({parked.length + bills.length})</p>
+      {bills.map(b => (
+        <div key={b.id} className="flex items-center gap-2 bg-[#0A0A0A] border border-white/5 rounded-xl px-3 py-2">
+          <button onClick={() => openBill(b)} className="flex-1 min-w-0 text-left cursor-pointer min-h-10">
+            <span className="block text-xs font-black text-white truncate">{b.name}</span>
+            <span className="block text-[10px] text-zinc-500 font-bold">{billTotal(b.items) ? formatCurrency(billTotal(b.items)) : ''} • {b.staffName || 'Till'} • {parkedAge(b.createdAt)}</span>
+          </button>
+          {!hideProfit && (
+            <button onClick={() => discardBill(b)} aria-label={`Remove bill ${b.name}`}
+              className="shrink-0 text-zinc-600 hover:text-rose-400 font-bold text-lg leading-none px-2 min-h-10 cursor-pointer">×</button>
+          )}
+        </div>
+      ))}
       {parked.map(p => (
         <div key={p.id} className="flex items-center gap-2 bg-[#0A0A0A] border border-white/5 rounded-xl px-3 py-2">
           <button onClick={() => recallParked(p.id)} className="flex-1 min-w-0 text-left cursor-pointer">
@@ -427,17 +541,10 @@ export default function Sales({
   const [variantProduct, setVariantProduct] = useState<Product | null>(null);
   const [serviceQtyProduct, setServiceQtyProduct] = useState<Product | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  // Guided first sale (#1) + demo mode (#2): first-timers get 3 steps and
-  // optional practice stock. Demo sales are blocked in handleCompleteSale.
-  const [demoMode, setDemoMode] = useState(false);
-  const [guideDismissed, setGuideDismissed] = useState(() => {
-    try { return localStorage.getItem('boss_pos_firstsale_guide') === '1'; } catch { return false; }
-  });
-  const dismissGuide = () => {
-    try { localStorage.setItem('boss_pos_firstsale_guide', '1'); } catch {}
-    setGuideDismissed(true);
-  };
-  const catalog = demoMode ? DEMO_PRODUCTS : products;
+  const catalog = products;
+  // Checkout shows what every sale needs; everything else waits behind "More".
+  const [showMore, setShowMore] = useState(false);
+  useEffect(() => { if (cart.length === 0) setShowMore(false); }, [cart.length]);
 
   // The departments a shop ACTUALLY trades in. Every shop is handed all nine
   // default categories on setup, so the configured list is worthless for
@@ -531,37 +638,45 @@ export default function Sales({
     }
     return out.slice(0, 50);
   }, [salesHistory]);
-  // Last-used payment method wins per device (a MoMo-heavy till stays on
-  // MoMo); falls back to the shop default on first run.
-  const PAY_METHOD_KEY = 'boss_pos_pay_method';
+  // Every new sale starts on the shop's own default. It used to remember the
+  // last tender, so one MoMo sale silently booked the next cash customers as
+  // MoMo and the drawer never balanced.
   type PayMethod = CheckoutPaymentMethod;
   const defaultPaymentMethod = (): PayMethod => {
-    try {
-      const last = localStorage.getItem(PAY_METHOD_KEY);
-      if (last === 'Cash' || last === 'MTN MoMo' || last === 'Airtel Money' || last === 'Credit / Book' || last === 'Split') return last as PayMethod;
-    } catch {}
-    if (settings?.defaultPaymentMethod === 'MTN MoMo') return 'MTN MoMo';
-    if (settings?.defaultPaymentMethod === 'Airtel Money') return 'Airtel Money';
-    if (settings?.defaultPaymentMethod === 'Credit / Book') return 'Credit / Book';
-    return 'Cash';
+    const chosen = settings?.defaultPaymentMethod;
+    return chosen === 'MTN MoMo' || chosen === 'Airtel Money' || chosen === 'Credit / Book' ? chosen : 'Cash';
   };
   const initialCheckoutDraft = useRef(readCheckoutDraftSync(effectiveDraftScope) || loadCheckoutDraft()).current;
   const [paymentMethod, setPaymentMethod] = useState<PayMethod>(() => initialCheckoutDraft?.paymentMethod || defaultPaymentMethod());
+  // Settings can arrive after the screen does.
   useEffect(() => {
-    try { localStorage.setItem(PAY_METHOD_KEY, paymentMethod); } catch {}
-  }, [paymentMethod]);
+    if (cart.length === 0) setPaymentMethod(defaultPaymentMethod());
+  }, [settings?.defaultPaymentMethod]);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editingQtyValue, setEditingQtyValue] = useState<string>('');
   const [isMobileCartOpen, setIsMobileCartOpen] = useState<boolean>(false);
   const [isCustomChargeOpen, setIsCustomChargeOpen] = useState<boolean>(false);
   const [quickSearchQuery, setQuickSearchQuery] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>(initialCheckoutDraft?.customerName || '');
+  const [customerPhone, setCustomerPhone] = useState<string>(initialCheckoutDraft?.customerPhone || '');
+  const [creditDue, setCreditDue] = useState<string>(initialCheckoutDraft?.creditDue || '');
+  const [paymentReference, setPaymentReference] = useState<string>(initialCheckoutDraft?.paymentReference || '');
+  const [showTradeCard, setShowTradeCard] = useState(false);
+  const completingRef = useRef(false);
   const [showMoreActions, setShowMoreActions] = useState(false);
   // Simple till: attendant mode hides discounts, quotes and parking so the
   // sell flow is tap → charge. Per device; toggled in Settings → Display.
   const [simpleTill, setSimpleTill] = useState<boolean>(() => {
     try { return localStorage.getItem('boss_pos_simple_till') === '1'; } catch { return false; }
   });
+  useEffect(() => {
+    if (simpleTill) return;
+    const refresh = () => { if (document.visibilityState === 'visible') void loadBills(); };
+    refresh();
+    const timer = setInterval(refresh, 15_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
+  }, [loadBills, simpleTill]);
   useEffect(() => {
     const h = () => { try { setSimpleTill(localStorage.getItem('boss_pos_simple_till') === '1'); } catch {} };
     window.addEventListener('boss_pos_simple_till', h);
@@ -613,6 +728,9 @@ export default function Sales({
     setCheckoutDraftHydrated(false);
     setPaymentMethod(defaultPaymentMethod());
     setCustomerName('');
+    setCustomerPhone('');
+    setCreditDue('');
+    setPaymentReference('');
     setDiscount('');
     setDiscountType('fixed');
     setCustomCashReceived('');
@@ -624,6 +742,9 @@ export default function Sales({
       if (record && !checkoutStartedRef.current && !checkoutDraftTouched.current) {
         setPaymentMethod(record.paymentMethod);
         setCustomerName(record.customerName);
+        setCustomerPhone(record.customerPhone || '');
+        setCreditDue(record.creditDue || '');
+        setPaymentReference(record.paymentReference || '');
         setDiscount(record.discount);
         setDiscountType(record.discountType);
         setCustomCashReceived(record.customCashReceived);
@@ -646,6 +767,9 @@ export default function Sales({
         cart,
         paymentMethod,
         customerName,
+        customerPhone,
+        creditDue,
+        paymentReference,
         discount,
         discountType,
         customCashReceived,
@@ -657,7 +781,7 @@ export default function Sales({
       void clearActiveCheckoutDraft(effectiveDraftScope).catch(() => {});
       clearCheckoutDraft();
     }
-  }, [cart, cartDraftReady, checkoutDraftHydrated, paymentMethod, customerName, discount, discountType, customCashReceived, splitLeg1Method, splitLeg1Amount, splitLeg2Method, effectiveDraftScope]);
+  }, [cart, cartDraftReady, checkoutDraftHydrated, paymentMethod, customerName, discount, discountType, customCashReceived, splitLeg1Method, splitLeg1Amount, splitLeg2Method, effectiveDraftScope, customerPhone, creditDue, paymentReference]);
   const cartSignature = (items: SaleItem[]) => items
     .map(item => `${item.productId}::${item.variantId || ''}:${item.qty}`)
     .sort()
@@ -1139,7 +1263,8 @@ export default function Sales({
   const splitValid = paymentMethod !== 'Split' || (
     total > 0 && splitLeg1 > 0 && splitLeg2 > 0 && splitLeg1Method !== splitLeg2Method
   );
-  const isDisabled = cart.length === 0 || !cartDraftReady || !checkoutDraftHydrated || creditNameless || !splitValid || (paymentMethod === 'Cash' && customCashReceived !== '' && parseFloat(customCashReceived) < total);
+  const changeDue = paymentMethod === 'Cash' && total > 0 ? Math.max(0, (parseFloat(customCashReceived) || 0) - total) : 0;
+  const isDisabled = isCompleting || cart.length === 0 || !cartDraftReady || !checkoutDraftHydrated || creditNameless || !splitValid || (paymentMethod === 'Cash' && customCashReceived !== '' && parseFloat(customCashReceived) < total);
   const disabledReason = cart.length === 0
     ? 'Cart is empty'
     : !cartDraftReady || !checkoutDraftHydrated
@@ -1184,7 +1309,6 @@ export default function Sales({
   };
 
   // Money strip removed: the briefing card already shows today's takings.
-  const showGuide = !hideGuide && !guideDismissed && !demoMode && (salesHistory || []).length === 0;
 
   const requestCompleteSale = () => {
     if (isCompleting) return;
@@ -1198,7 +1322,26 @@ export default function Sales({
       return;
     }
     setCheckoutState('idle');
-    setShowConfirmSale(true);
+    // Cash for the listed price is the everyday sale: one tap. Ask again only
+    // where a mistake costs real money or something still has to be typed.
+    const usesPhoneMoney = paymentMethod === 'MTN MoMo' || paymentMethod === 'Airtel Money'
+      || (paymentMethod === 'Split' && (splitLeg1Method !== 'Cash' || splitLeg2Method !== 'Cash'));
+    const discounted = discountNum > 0 || cart.some(i => (i.lineDiscount || 0) > 0);
+    if (paymentMethod === 'Credit / Book' || usesPhoneMoney || discounted || total >= CONFIRM_FROM_UGX) {
+      setShowConfirmSale(true);
+      return;
+    }
+    void completeOnce();
+  };
+  // A double tap must not ring the sale twice while the first is still saving.
+  const completeOnce = async (): Promise<ConfirmSaleResult> => {
+    if (completingRef.current) return false;
+    completingRef.current = true;
+    try {
+      return await handleCompleteSale();
+    } finally {
+      completingRef.current = false;
+    }
   };
   requestCompleteSaleRef.current = requestCompleteSale;
 
@@ -1218,25 +1361,6 @@ export default function Sales({
     // show an "unfinished sale" banner while this save is in progress.
     checkoutStartedRef.current = true;
     checkoutDraftTouched.current = true;
-    // Playable demo (#2): run the full checkout thrill, but save nothing —
-    // the cart just clears with a success note instead of a real sale.
-    if (demoMode) {
-      if (cart.length === 0) { playError(); triggerToast('Add items to the cart first', 'error'); return false; }
-      setCheckoutState('saving');
-      setCart([]);
-      setCustomCashReceived('');
-      setDiscount('');
-      setCustomerName('');
-      setIsMobileCartOpen(false);
-      setPendingRecovery(null);
-       await clearPending();
-       clearCheckoutDraft();
-       await clearActiveCheckoutDraft(effectiveDraftScope);
-       setCheckoutState('saved');
-      playChargeFeedback();
-      triggerToast('Demo sale done — not saved. Exit demo to sell for real.', 'success');
-      return { status: 'saved' };
-    }
     if (isCompleting) return false;
     if (cart.length === 0) { playError(); triggerToast('Add items to the cart first', 'error'); return false; }
     // F2 / QuickSale bypass the disabled buttons, so the name gate lives here too.
@@ -1378,6 +1502,9 @@ export default function Sales({
       items: itemsToSell, subtotal: saleSubtotal, tax, total: saleTotal, paymentMethod,
       splitTenders,
       customerName: customerName.trim() || undefined,
+      tenderedAmount: paymentMethod === 'Cash' && cashPaidNum >= saleTotal && saleTotal > 0 ? cashPaidNum : undefined,
+      paymentReference: paymentMethod !== 'Cash' && paymentMethod !== 'Credit / Book' ? paymentReference.trim() || undefined : undefined,
+      creditDue: paymentMethod === 'Credit / Book' ? creditDue || undefined : undefined,
       discount: saleDiscount > 0 ? saleDiscount : undefined,
       staffName: staffName?.trim() || undefined,
       branch: tillBranch || undefined,
@@ -1414,7 +1541,22 @@ export default function Sales({
     setCart([]);
     setCustomCashReceived('');
     setDiscount('');
+    // Whoever owes money goes into Regulars, so their number is there to chase.
+    if (paymentMethod === 'Credit / Book' && newSale.customerName && onSaveCustomer) {
+      const existing = findProfile(customers, newSale.customerName);
+      const phone = customerPhone.trim();
+      if (!existing) {
+        void onSaveCustomer({ id: `cust-${Date.now()}`, name: newSale.customerName, phone: phone || undefined, createdAt: new Date().toISOString() });
+      } else if (phone && phone !== existing.phone) {
+        void onSaveCustomer({ ...existing, phone });
+      }
+    }
     setCustomerName('');
+    setCustomerPhone('');
+    setCreditDue('');
+    setPaymentReference('');
+    setPaymentMethod(defaultPaymentMethod());
+    setSplitLeg1Amount('');
      setIsMobileCartOpen(false);
      clearCheckoutDraft();
      await clearActiveCheckoutDraft(effectiveDraftScope);
@@ -1424,7 +1566,9 @@ export default function Sales({
     setReceiptFresh(true);
     setReprintSale(savedSale);
     playChargeFeedback();
-    triggerToast(saveStatus === 'queued' ? `${orderNumber} queued — it will sync when online${changeMsg}` : `${orderNumber} saved!${changeMsg}`, 'success');
+    // The receipt on screen already says it saved, with the change. Only a sale
+    // still waiting for the network needs words of its own.
+    if (saveStatus === 'queued') triggerToast(`${orderNumber} saved on this phone — it will send when online${changeMsg}`, 'info');
     if (undoTimer.current) clearTimeout(undoTimer.current);
     setUndoSaleId(newSale.id);
     undoTimer.current = setTimeout(() => setUndoSaleId(null), 10_000);
@@ -1480,14 +1624,6 @@ export default function Sales({
     if (streetInFlight.current.has(product.id)) return;
     streetInFlight.current.add(product.id);
     try {
-    // Demo guard: street taps must never write real sales either.
-    if (demoMode) {
-      setStreetCount(c => c + 1);
-      setStreetTotal(t => t + product.price);
-      playChargeFeedback();
-      triggerToast(`Demo: ${product.name} "sold" — not saved`, 'success');
-      return;
-    }
     try {
       if (expiryStatus(product.expiryDate) === 'expired') {
         triggerToast(`${product.name} is EXPIRED — do not sell`, 'error');
@@ -1561,7 +1697,7 @@ export default function Sales({
       <div key={lineKey} className="bg-[#0A0A0A] border border-white/5 p-4 rounded-2xl flex flex-col justify-between gap-3">
         <div className="flex justify-between items-start gap-2">
           <div className="min-w-0">
-            <span className="text-sm font-semibold text-zinc-100 truncate max-w-[180px] block leading-snug" title={item.productName}>{item.productName}</span>
+            <span className="text-sm font-semibold text-zinc-100 break-words block leading-snug" title={item.productName}>{item.productName}</span>
             {item.variantLabel && <span className="text-[11px] text-zinc-500 font-medium block truncate">{item.variantLabel}</span>}
             {(item.lineDiscount || 0) > 0 && <span className="text-[11px] text-purple-300 font-bold block tabular-nums">−{formatCurrency(item.lineDiscount || 0)} off</span>}
           </div>
@@ -1631,16 +1767,17 @@ export default function Sales({
     const isRemoveConfirm = removeConfirmId === lineKey;
     const qtyText = item.saleUnit ? unitLabel(item.qty, item.saleUnit) : String(item.qty);
     return (
-      <div key={lineKey} className={`${onDark ? 'bg-[#141414]' : 'bg-[#0A0A0A]'} border border-white/5 p-3 rounded-xl flex items-center justify-between gap-2 min-h-[64px]`}>
-        <div className="min-w-0 flex-1">
-          <h4 className="text-sm font-semibold text-zinc-100 truncate max-w-[160px] leading-snug" title={item.productName}>{item.productName}</h4>
-          {item.variantLabel && <p className="text-[11px] text-zinc-500 font-medium truncate">{item.variantLabel}</p>}
-          <p className="text-xs text-gold-brand font-bold mt-0.5 tabular-nums">{formatCurrency(item.lineTotal)}
-            {(item.lineDiscount || 0) > 0 && <span className="text-purple-300"> • −{formatCurrency(item.lineDiscount || 0)}</span>}
-          </p>
+      <div key={lineKey} className={`${onDark ? 'bg-[#141414]' : 'bg-[#0A0A0A]'} border border-white/5 p-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2`}>
+        <div className="flex-1 min-w-[96px]">
+          <div className="min-w-0">
+            <h4 className="text-sm font-semibold text-zinc-100 break-words leading-snug">{item.productName}</h4>
+            {item.variantLabel && <p className="text-xs text-zinc-500 font-medium break-words">{item.variantLabel}</p>}
+            {(item.lineDiscount || 0) > 0 && <p className="text-xs text-purple-300 font-bold">−{formatCurrency(item.lineDiscount || 0)} off</p>}
+          </div>
+          <p className="text-sm text-gold-brand font-bold tabular-nums">{formatCurrency(item.lineTotal)}</p>
         </div>
         {isEditing ? (
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center justify-end gap-1.5">
             <input type="number" step="any" min="0" autoFocus value={editingQtyValue}
               onChange={(e) => setEditingQtyValue(e.target.value)}
               onKeyDown={(e) => {
@@ -1654,8 +1791,8 @@ export default function Sales({
               className="touch-target bg-gold-brand text-black rounded-xl flex items-center justify-center cursor-pointer"><Check className="w-4 h-4" /></button>
           </div>
         ) : (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {!simpleTill && (
+          <div className="flex items-center justify-end gap-1 ml-auto">
+            {!simpleTill && showMore && (
             <button onClick={() => handleLineDiscount(item.productId, item.variantId)}
               title="Discount off this line only" aria-label={`Discount off ${item.productName}`}
               className={`touch-target rounded-xl flex items-center justify-center text-xs font-black cursor-pointer ${((item.lineDiscount || 0) > 0) ? 'bg-purple-950/40 text-purple-300 border border-purple-600/40' : 'bg-zinc-900 text-zinc-500'}`}>%</button>
@@ -1679,7 +1816,7 @@ export default function Sales({
                   aria-label={`Keep ${item.productName} in cart`}
                   className="touch-target bg-zinc-800 text-zinc-400 rounded-xl flex items-center justify-center text-xs font-bold cursor-pointer px-2">No</button>
               </>
-            ) : (
+            ) : showMore && (
               <button onClick={() => handleRemoveItem(item.productId, item.variantId)}
                 aria-label={`Remove ${item.productName} from cart`}
                 className="touch-target bg-rose-950/20 hover:bg-rose-950/40 text-rose-400 rounded-xl flex items-center justify-center text-lg font-bold cursor-pointer">x</button>
@@ -1730,18 +1867,25 @@ export default function Sales({
     </div>
   );
 
-  const renderPaymentButtons = (onDark: boolean, dense = false) => {
-    const methods: PayMethod[] = simpleTill
-      ? ['Cash', 'MTN MoMo', 'Airtel Money']
-      : ['Cash', 'MTN MoMo', 'Airtel Money', 'Credit / Book', 'Split'];
+  const renderPaymentButtons = (onDark: boolean) => {
+    const more = showMore || paymentMethod === 'Split';
+    const choices: { name: PayMethod; label: string; icon: ReactNode }[] = [
+      { name: 'Cash', label: t(lang, 'cash'), icon: <Coins className="w-6 h-6" /> },
+      { name: 'MTN MoMo', label: 'MTN', icon: <Smartphone className="w-6 h-6 text-[#ffcc00]" /> },
+      { name: 'Airtel Money', label: 'Airtel', icon: <Smartphone className="w-6 h-6 text-[#ff4b4b]" /> },
+      ...(simpleTill ? [] : [{ name: 'Credit / Book' as PayMethod, label: t(lang, 'credit'), icon: <UserCheck className="w-6 h-6" /> }]),
+      ...(simpleTill || !more ? [] : [{ name: 'Split' as PayMethod, label: 'Split', icon: <Split className="w-6 h-6" /> }]),
+    ];
     return (
-      <div className={`grid ${simpleTill ? 'grid-cols-3' : 'grid-cols-5'} gap-1.5`}>
-        {methods.map(name => (
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${choices.length}, minmax(0, 1fr))` }}>
+        {choices.map(({ name, label, icon }) => (
           <button key={name} type="button" onClick={() => { setPaymentMethod(name); setCustomCashReceived(''); }}
-            className={`${name === 'Cash' ? 'tour-cash-btn ' : ''}${dense ? 'py-2.5' : 'py-3'} rounded-xl text-[10px] border font-semibold tracking-wide transition-all cursor-pointer active:scale-95 ${dense ? 'min-h-[44px]' : 'min-h-[48px]'} ${
-              paymentMethod === name ? 'border-gold-brand bg-gold-brand/10 text-gold-brand' : `border-white/5 ${onDark ? 'bg-[#141414]' : 'bg-[#0A0A0A]'} text-zinc-500`
+            aria-pressed={paymentMethod === name}
+            className={`${name === 'Cash' ? 'tour-cash-btn ' : ''}min-h-[64px] flex flex-col items-center justify-center gap-1 rounded-xl border-2 text-xs font-bold transition-all cursor-pointer active:scale-95 ${
+              paymentMethod === name ? 'border-gold-brand bg-gold-brand/15 text-white' : `border-white/5 ${onDark ? 'bg-[#141414]' : 'bg-[#0A0A0A]'} text-zinc-400`
             }`}>
-            {name === 'Credit / Book' ? t(lang, 'credit') : name === 'MTN MoMo' ? 'MTN' : name === 'Airtel Money' ? 'Airtel' : name}
+            {icon}
+            <span className="truncate max-w-full">{label}</span>
           </button>
         ))}
       </div>
@@ -1788,16 +1932,12 @@ export default function Sales({
             className="w-28 bg-[#0A0A0A] border border-white/5 text-gold-brand font-black text-right rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-gold-brand h-11 tabular-nums" />
         </div>
         {featsOn('quickCash') && (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-3 gap-1.5">
             {(() => {
-              if (total <= 0) return null;
-              const values = new Set<number>([total]);
-              [5000, 10000, 20000, 50000, 100000].forEach(n => { if (n > total) values.add(n); });
-              values.add(Math.ceil(total / 5000) * 5000);
-              return Array.from(values).filter(amount => amount >= total).sort((a, b) => a - b).slice(0, 4).map(amount => (
+              return cashChoices(total).map(amount => (
                 <button key={amount} type="button" onClick={() => setCustomCashReceived(String(amount))}
                   aria-label={amount === total ? 'Exact amount' : `Customer gave ${amount.toLocaleString()}`}
-                  className={`px-3 min-h-[40px] text-xs font-black rounded-lg border transition-all cursor-pointer active:scale-95 ${
+                  className={`min-h-[44px] text-sm font-black rounded-lg border transition-all cursor-pointer active:scale-95 ${
                     parseFloat(customCashReceived) === amount ? 'bg-gold-brand text-black border-gold-brand' : `${onDark ? 'bg-[#0A0A0A]' : 'bg-[#141414]'} text-zinc-400 border-white/5`
                   }`}>
                   {amount === total ? t(lang, 'exact') : amount.toLocaleString()}
@@ -1806,13 +1946,9 @@ export default function Sales({
             })()}
           </div>
         )}
-        {customCashReceived && (
+        {customCashReceived && parseFloat(customCashReceived) < total && (
           <div className="pt-1.5 border-t border-white/5 flex justify-between items-center">
-            {parseFloat(customCashReceived) >= total ? (
-              <><span className="text-xs font-semibold text-emerald-400">{t(lang, 'change')}</span><span className="text-sm font-bold text-emerald-400 tabular-nums">{formatCurrency(parseFloat(customCashReceived) - total)}</span></>
-            ) : (
-              <><span className="text-xs font-semibold text-amber-500">{t(lang, 'stillNeed')}</span><span className="text-sm font-bold text-amber-500 tabular-nums">{formatCurrency(total - parseFloat(customCashReceived))}</span></>
-            )}
+            <span className="text-sm font-bold text-amber-500">{t(lang, 'stillNeed')}</span><span className="text-base font-black text-amber-500 tabular-nums">{formatCurrency(total - parseFloat(customCashReceived))}</span>
           </div>
         )}
       </div>
@@ -1841,11 +1977,26 @@ export default function Sales({
 
   const renderPaymentEditor = (onDark: boolean, listId: string, dense = false) => (
     <div className="space-y-2">
-      {renderPaymentButtons(onDark, dense)}
-      {renderCustomerField(listId, onDark, dense)}
-      {renderDiscountField(onDark, dense)}
+      {renderPaymentButtons(onDark)}
+      {/* Cash first: it is typed on most sales and was below the fold. */}
       {renderCashField(onDark, dense)}
+      {(paymentMethod === 'Credit / Book' || showMore || !!customerName) && renderCustomerField(listId, onDark, dense)}
+      {(showMore || discountNum > 0) && renderDiscountField(onDark, dense)}
       {paymentMethod === 'Split' && renderSplitEditor(onDark)}
+      {!simpleTill && (
+        <button type="button" onClick={() => setShowMore(!showMore)} aria-expanded={showMore}
+          className="w-full h-11 flex items-center justify-center gap-1.5 text-sm font-bold text-zinc-400 cursor-pointer">
+          <Ellipsis className="w-4 h-4" aria-hidden="true" /> {showMore ? 'Less' : 'More'}
+        </button>
+      )}
+      {showMore && canPayPart() && (
+        <button type="button" onClick={() => setPayingPart(true)} className="w-full h-11 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">Pay part</button>
+      )}
+      {showMore && !simpleTill && (
+        <button type="button" onClick={saveQuote} className="w-full h-11 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer flex items-center justify-center gap-1.5">
+          <FileText className="w-4 h-4" aria-hidden="true" /> Save as quote
+        </button>
+      )}
       {knownCustomers.length > 0 && (
         <datalist id={listId}>
           {knownCustomers.map(name => <option key={name} value={name} />)}
@@ -1854,37 +2005,26 @@ export default function Sales({
     </div>
   );
 
-  const renderCheckoutFooter = (onDark: boolean, compact = false) => (
+  const renderCheckoutFooter = (onDark: boolean) => (
     <div className={`${onDark ? 'bg-[#141414]' : 'bg-[#0A0A0A]'} border-t border-white/5 pt-4 space-y-3 shrink-0`}>
       {discountNum > 0 && (
         <div className="flex justify-between text-zinc-500 text-sm font-medium">
           <span>{t(lang, 'subtotal')}</span><span className="line-through">{formatCurrency(subtotal)}</span>
         </div>
       )}
-      {/* The payment buttons are the first thing in the editor, and on a 640px
-          phone the sheet needs more room than it has — so they scroll away
-          while this footer stays pinned, offering "Complete sale • UGX 12,000"
-          with no sign of whether that is cash, mobile money or the credit book.
-          The chosen method rides along with the figure. */}
-      <div className="flex justify-between items-center">
-        <span className="text-[13px] font-semibold text-zinc-300">
-          {t(lang, 'total')}
-          {paymentMethod && cart.length > 0 && (
-            <span className="ml-2 text-[10px] font-black uppercase tracking-widest text-gold-brand/90">{t(lang, paymentMethod.toLowerCase() as never) || paymentMethod}</span>
-          )}
-        </span>
-        <span className={`${compact ? 'text-xl' : 'text-2xl'} font-bold text-gold-brand font-display tabular-nums`}>{formatCurrency(total)}</span>
-      </div>
+      {/* Change lives with the button: in the scrolling part of the sheet it
+          sat below the fold on a small phone. */}
+      {changeDue > 0 && (
+        <div className="flex justify-between items-center rounded-xl border border-emerald-600/40 bg-emerald-950/30 px-3 py-2">
+          <span className="text-sm font-bold text-emerald-300">{t(lang, 'change')}</span>
+          <span className="text-xl font-black text-emerald-300 font-display tabular-nums">{formatCurrency(changeDue)}</span>
+        </div>
+      )}
       <button type="button" onClick={requestCompleteSale} disabled={isDisabled} title={isDisabled && disabledReason ? disabledReason : undefined}
-        className={`tour-complete-sale w-full ${compact ? 'h-12' : 'h-14'} rounded-2xl text-[15px] font-bold tracking-wide transition-all active:scale-[0.98] cursor-pointer ${isDisabled ? 'bg-zinc-800 text-zinc-600 opacity-50 cursor-not-allowed' : 'bg-gold-brand text-black shadow-[0_4px_15px_rgba(255,204,0,0.25)]'}`}>
-        {cart.length === 0 ? t(lang, 'completeSale') : `${t(lang, 'completeSale')} • ${formatCurrency(total)}`}
+        className={`tour-complete-sale w-full h-16 rounded-2xl text-xl font-black tracking-wide transition-all active:scale-[0.98] cursor-pointer ${isDisabled ? 'bg-zinc-800 text-zinc-600 opacity-50 cursor-not-allowed' : 'bg-gold-brand text-black shadow-[0_4px_15px_rgba(255,204,0,0.25)]'}`}>
+        {cart.length === 0 ? t(lang, 'completeSale') : `✓ ${formatCurrency(total)} • ${paymentMethod === 'MTN MoMo' ? 'MTN' : paymentMethod === 'Airtel Money' ? 'Airtel' : paymentMethod === 'Credit / Book' ? t(lang, 'credit') : paymentMethod === 'Split' ? 'Split' : t(lang, 'cash')}`}
       </button>
       {isDisabled && disabledReason && <p className="text-[11px] text-rose-400/90 font-medium text-center">{disabledReason}</p>}
-      {!simpleTill && cart.length > 0 && (
-        <button type="button" onClick={saveQuote} className="w-full h-11 rounded-2xl text-xs font-black uppercase tracking-wider border border-white/10 text-zinc-400 hover:border-gold-brand/50 hover:text-gold-brand transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-1.5">
-          <FileText className="w-4 h-4" /> Save as quote
-        </button>
-      )}
     </div>
   );
 
@@ -2038,43 +2178,6 @@ export default function Sales({
           </div>
         )}
 
-        {demoMode && (
-          <div className="flex items-center justify-between gap-2 bg-sky-950/30 border border-sky-800/40 rounded-xl px-4 min-h-[3rem] py-2" role="status">
-            <p className="text-xs font-black text-sky-300 uppercase tracking-wider leading-snug">
-              Demo stock — practice freely, sales are blocked
-            </p>
-            <button onClick={() => setDemoMode(false)}
-              className="h-9 px-4 bg-sky-500 text-black font-black text-[11px] rounded-lg uppercase tracking-wider cursor-pointer active:scale-95 shrink-0">
-              Exit demo
-            </button>
-          </div>
-        )}
-
-        {/* Guided first sale (#1): 3 steps for a brand-new cashier. */}
-        {showGuide && (
-          <div className="boss-card p-4 border border-gold-brand/30" role="status" aria-label="How to make your first sale">
-            <div className="flex items-start justify-between gap-2">
-              <p className="text-xs font-black text-white uppercase tracking-widest">First sale in 3 taps</p>
-              <button onClick={dismissGuide} aria-label="Dismiss first-sale guide"
-                className="text-zinc-500 hover:text-white font-black px-1 cursor-pointer">×</button>
-            </div>
-            <ol className="mt-2 space-y-1 text-xs font-bold text-zinc-300">
-              <li>1 · {products.length === 0 ? 'Add stock in the Stock tab — or try demo below' : 'Add an item below'}</li>
-              <li>2 · Open the cart</li>
-              <li>3 · Complete the sale</li>
-            </ol>
-            {products.length === 0 && (
-              <div className="flex flex-wrap gap-2 mt-3">
-                <button onClick={() => setDemoMode(true)}
-                  className="h-10 px-4 bg-gold-brand text-black font-black uppercase tracking-wider rounded-xl text-[11px] hover:opacity-90 active:scale-95 cursor-pointer">
-                  Try with demo stock
-                </button>
-                <p className="text-[11px] text-zinc-500 font-bold self-center">No items yet? Add real stock in the Stock tab.</p>
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Money strip removed: the briefing card already shows today's takings. */}
 
         {/* Repeat + reprint moved into the ⋯ toolbar menu above (rarely used,
@@ -2100,6 +2203,7 @@ export default function Sales({
             ) : undefined}
             triggerToast={triggerToast}
             autoCloseMs={receiptFresh ? 3000 : undefined}
+            customerPhone={findProfile(customers, reprintSale.customerName || '')?.phone}
           />
           </div>
         )}
@@ -2141,6 +2245,8 @@ export default function Sales({
                 const catInfo = CATEGORY_VISUALS[cat] || DEFAULT_CATEGORY_VISUAL;
                 const CatIcon = catInfo.icon;
                 const count = categoryCounts.byCat.get(cat) || 0;
+                // Nothing to sell under it, so nothing to show. Job screens keep theirs.
+                if (count === 0 && !isActive && !['Tailoring', 'Graphics', 'Bookings', 'Repairs', 'Eatery'].includes(cat)) return null;
                 return (
                   <button key={cat} onClick={() => { setSelectedCategory(cat); setShowTailoringOrders(false); setShowDesignOrders(false); setShowEateryPricing(false); setShowProduction(false); setShowBookings(false); setShowRepairs(false); setShowQuotes(false); }}
                     aria-label={`${cat}, ${count} items`}
@@ -2422,7 +2528,7 @@ export default function Sales({
                 sales={salesHistory} wastageLogs={wastageLogs}
                 onAddProduction={onAddProduction} onDeleteProduction={onDeleteProduction}
                 onAddExpense={onAddExpense} onUpdateProduct={onUpdateProduct}
-                formatCurrency={formatCurrency} triggerToast={triggerToast}
+                formatCurrency={formatCurrency} triggerToast={triggerToast} hideProfit={hideProfit}
                 category={selectedCategory === 'Drinks' ? 'Drinks' : 'Eatery'}
                 availableBudget={ingredientBudgetToday}
                 onRequestTopUp={requestIngredientTopUp}
@@ -2477,6 +2583,21 @@ export default function Sales({
         <div ref={catalogScrollRef} onScroll={rememberCatalogScroll}
           className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-4 pb-28 scrollbar-thin" id="catalog-scroll-container">
           <section className="space-y-2">
+            {showTradeQuestion && onSaveTrades && onDismissTradeQuestion && !(settings?.trades?.length) && (
+              showTradeCard ? (
+                <ShopTrades
+                  settings={settings}
+                  availableDepartments={availableDepartments}
+                  onSave={onSaveTrades}
+                  onDismiss={onDismissTradeQuestion}
+                />
+              ) : (
+                <button type="button" onClick={() => setShowTradeCard(true)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-gold-brand/30 bg-gold-brand/5 text-left text-xs font-bold text-gold-brand cursor-pointer">
+                  What does your shop sell? Tap to set up this till
+                </button>
+              )
+            )}
             {(() => {
               const dept = getDepartment(selectedCategory);
               if (selectedCategory === 'All') return null;
@@ -2494,7 +2615,7 @@ export default function Sales({
                       productionRegisters,
                       wastageLogs,
                       formatCurrency,
-                    })}
+                    }).filter(stat => !hideProfit || (stat.label !== 'Profit so far' && stat.label !== 'Money on shelves'))}
                   />
                   <DepartmentActions
                     cards={buildActionCards({
@@ -2697,7 +2818,13 @@ export default function Sales({
               {!simpleTill && (
               <button onClick={parkCurrent}
                 className="text-xs text-zinc-500 hover:text-gold-brand uppercase font-bold flex items-center gap-1.5 transition-colors touch-target cursor-pointer">
-                Park
+                Save bill
+              </button>
+              )}
+              {canPayPart() && (
+              <button onClick={() => setPayingPart(true)}
+                className="text-xs text-zinc-500 hover:text-gold-brand uppercase font-bold flex items-center gap-1.5 transition-colors touch-target cursor-pointer">
+                Pay part
               </button>
               )}
               <button onClick={() => setShowClearConfirm(true)}
@@ -2729,147 +2856,10 @@ export default function Sales({
             // block can never shove the total + Complete Sale button out of
             // the clipped column.
             <div className="mt-4 pt-4 border-t border-white/5 space-y-2 shrink-0 min-h-0 max-h-[42%] overflow-y-auto">
-              <p className="text-xs text-zinc-500 font-semibold tracking-[0.08em]">{t(lang, 'payment').toUpperCase()}</p>
-      <div className={`grid ${simpleTill ? 'grid-cols-3' : 'grid-cols-5'} gap-1.5`}>
-                {/* Mistake 10 fix: one icon style, one neutral color — active state
-                    carries meaning via border/gold, not 4 competing hues. */}
-                {[
-                  { name: 'Cash', label: 'Cash', icon: <Coins className="w-4 h-4" /> },
-                  { name: 'MTN MoMo', label: 'MTN', icon: <Smartphone className="w-4 h-4" /> },
-                  { name: 'Airtel Money', label: 'Airtel', icon: <Smartphone className="w-4 h-4" /> },
-                  { name: 'Credit / Book', label: t(lang, 'credit'), icon: <UserCheck className="w-4 h-4" /> },
-                  { name: 'Split', label: 'Split', icon: <Split className="w-4 h-4" /> },
-                ].filter(opt => !simpleTill || (opt.name !== 'Credit / Book' && opt.name !== 'Split')).map(opt => (
-                  <button key={opt.name} onClick={() => { setPaymentMethod(opt.name as any); setCustomCashReceived(''); }}
-                    className={`${opt.name === 'Cash' ? 'tour-cash-btn ' : ''}flex flex-col items-center justify-center py-3 px-0.5 rounded-xl border text-xs font-semibold tracking-wide transition-all cursor-pointer min-h-[56px] touch-target ${
-                      paymentMethod === opt.name ? 'border-gold-brand bg-gold-brand/15 text-gold-brand' : 'border-white/5 bg-[#0A0A0A] text-zinc-500 hover:border-white/10 hover:text-zinc-300'
-                    }`}>
-                    <div className="mb-1 shrink-0">{opt.icon}</div>
-                    <span className="truncate w-full text-center">{opt.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Customer name for every method (required for credit): powers
-                  the regulars reward and stamps the receipt. Slim single row
-                  so the cash sell flow stays fast. */}
-              <div className="bg-[#0A0A0A] border border-white/5 p-3 rounded-2xl space-y-2 mt-2">
-                <label className="text-xs text-zinc-400 font-bold uppercase flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5" /> {paymentMethod === 'Credit / Book' ? `${t(lang, 'customerName')} *` : 'Customer name (optional)'}
-                </label>
-                <input type="text" list="boss-cust-desktop" placeholder={paymentMethod === 'Credit / Book' ? t(lang, 'customerNameEx') : 'Regular? Enter name for reward'}
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full bg-[#141414] border border-white/5 text-gold-brand font-bold rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-gold-brand h-11" />
-                {showVipOffer && (
-                  <button onClick={applyVip}
-                    className="w-full h-11 rounded-xl bg-purple-950/40 border border-purple-600/50 text-purple-200 text-xs font-black uppercase tracking-wider hover:bg-purple-950/60 active:scale-[0.98] transition-all cursor-pointer">
-                    ★ {matchedProfile?.name} — apply {matchedProfile?.discountPct}% regular discount
-                  </button>
-                )}
-                {showLoyalty && (loyaltyDue ? (
-                  <button onClick={applyLoyalty}
-                    className="w-full h-11 rounded-xl bg-gold-brand/15 border border-gold-brand text-gold-brand text-xs font-black uppercase tracking-wider hover:bg-gold-brand/25 active:scale-[0.98] transition-all cursor-pointer">
-                    ★ Visit {loyaltyPast + 1} — apply {loyaltyP}% regular reward
-                  </button>
-                ) : (
-                  <p className="text-[10px] text-zinc-500 font-bold uppercase tracking-wider">Visit {loyaltyPast + 1} — reward in {loyaltyLeft}</p>
-                ))}
-              </div>
-
-              {!simpleTill && (
-              <>
-              {/* Discount field (hidden in simple till; big ones need manager PIN) */}
-              <div className="bg-[#0A0A0A] border border-white/5 p-3 rounded-2xl space-y-2 mt-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs text-zinc-400 font-bold uppercase flex items-center gap-1.5">
-                    <Percent className="w-3.5 h-3.5" /> {t(lang, 'discount')}
-                    {(settings?.discountPinAbove || 0) > 0 && (
-                      <span className="text-[9px] text-zinc-600 font-bold normal-case">· big ones need a manager</span>
-                    )}
-                  </label>
-                  <div className="flex bg-[#141414] rounded-lg border border-white/5 overflow-hidden">
-                    <button onClick={() => setDiscountType('fixed')}
-                      className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer touch-target ${discountType === 'fixed' ? 'bg-gold-brand text-black' : 'text-zinc-500 hover:text-zinc-300'}`}>UGX</button>
-                    <button onClick={() => setDiscountType('percent')}
-                      className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer touch-target ${discountType === 'percent' ? 'bg-gold-brand text-black' : 'text-zinc-500 hover:text-zinc-300'}`}>%</button>
-                  </div>
-                </div>
-                <input type="number" min="0" placeholder={discountType === 'percent' ? '0%' : '0'} value={discount}
-                  onChange={(e) => setDiscount(e.target.value)}
-                  className="w-full bg-[#141414] border border-white/5 text-gold-brand font-bold rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-gold-brand h-11" />
-                {discountType === 'percent' && discount && (
-                  <p className="text-[10px] text-zinc-500 font-bold uppercase tracking-wider">{formatCurrency(discountNum)} {t(lang, 'off')}</p>
-                )}
-                <div className="flex flex-wrap gap-1.5">
-                  <button onClick={() => { const d = Math.max(0, Math.ceil(total / 100) * 100 - total); setDiscountType('fixed'); setDiscount(d > 0 ? String(d) : ''); }}
-                    className="px-3 h-8 text-[10px] font-black rounded-lg border transition-all cursor-pointer active:scale-95 bg-[#141414] text-zinc-300 border-white/10 hover:border-gold-brand">
-                    {t(lang, 'roundTo100')}
-                  </button>
-                  {[500, 1000].map(n => (
-                    <button key={n} onClick={() => { setDiscountType('fixed'); const cur = discountType === 'fixed' ? (parseFloat(discount) || 0) : 0; setDiscount(String(cur + n)); }}
-                      className="px-3 h-8 text-[10px] font-black rounded-lg border transition-all cursor-pointer active:scale-95 bg-[#141414] text-zinc-300 border-white/10 hover:border-gold-brand">
-                      −{n.toLocaleString()}
-                    </button>
-                  ))}
-                  <button onClick={() => { setDiscountType('percent'); setDiscount('5'); }}
-                    className={`px-3 h-8 text-[10px] font-black rounded-lg border transition-all cursor-pointer active:scale-95 ${discountType === 'percent' && discount === '5' ? 'bg-gold-brand text-black border-gold-brand' : 'bg-[#141414] text-zinc-400 border-white/5'}`}>5%</button>
-                  <button onClick={() => { setDiscountType('percent'); setDiscount('10'); }}
-                    className={`px-3 h-8 text-[10px] font-black rounded-lg border transition-all cursor-pointer active:scale-95 ${discountType === 'percent' && discount === '10' ? 'bg-gold-brand text-black border-gold-brand' : 'bg-[#141414] text-zinc-400 border-white/5'}`}>10%</button>
-                  <button onClick={() => { setDiscountType('fixed'); setDiscount(''); }}
-                    className="px-3 h-8 text-[10px] font-black rounded-lg border transition-all cursor-pointer active:scale-95 bg-[#141414] text-zinc-400 border-white/5 hover:text-rose-400">
-                    {t(lang, 'clear')}
-                  </button>
-                </div>
-              </div>
-              </>
-              )}
-
-              {paymentMethod === 'Cash' && (
-                <div className="bg-[#0A0A0A] border border-white/5 p-3 rounded-2xl space-y-2 mt-2">
-                  <div className="flex justify-between items-center">
-                    <span className="text-xs text-zinc-400 font-bold uppercase">{t(lang, 'cashReceived')}</span>
-                    <input type="number" placeholder={t(lang, 'amount')} value={customCashReceived}
-                      onChange={(e) => setCustomCashReceived(e.target.value)}
-                      className="w-28 bg-[#141414] border border-white/5 text-gold-brand font-black text-right rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-gold-brand h-11" />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(() => {
-                      if (total <= 0) return null;
-                      const s = new Set<number>();
-                      s.add(total);
-                      [5000, 10000, 20000, 50000, 100000].forEach(n => { if (n > total) s.add(n); });
-                      s.add(Math.ceil(total / 5000) * 5000);
-                      return Array.from(s).filter(a => a >= total).sort((a, b) => a - b).slice(0, 4).map(amt => (
-                        <button key={amt} onClick={() => setCustomCashReceived(String(amt))}
-                          className={`px-3 py-1.5 text-xs font-black rounded-lg border transition-all min-h-[36px] cursor-pointer active:scale-95 ${
-                            parseFloat(customCashReceived) === amt ? 'bg-gold-brand text-black border-gold-brand' : 'bg-[#141414] text-zinc-400 border-white/5'
-                          }`}>
-                           {amt === total ? t(lang, 'exact') : amt.toLocaleString()}
-                        </button>
-                      ));
-                    })()}
-                  </div>
-                  {customCashReceived && (
-                    <div className="pt-1.5 border-t border-white/5 flex justify-between items-center">
-                      {parseFloat(customCashReceived) >= total ? (
-                        <><span className="text-xs text-emerald-400 font-bold uppercase">{t(lang, 'change')}</span><span className="text-sm font-black text-emerald-400">{formatCurrency(parseFloat(customCashReceived) - total)}</span></>
-                      ) : (
-                        <><span className="text-xs text-amber-500 font-bold uppercase">{t(lang, 'stillNeed')}</span><span className="text-sm font-black text-amber-500">{formatCurrency(total - parseFloat(customCashReceived))}</span></>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-              {paymentMethod === 'Split' && renderSplitEditor(false)}
+              {renderPaymentEditor(false, 'boss-cust-desktop', true)}
             </div>
           )}
 
-          {knownCustomers.length > 0 && (
-            <datalist id="boss-cust-desktop">
-              {knownCustomers.map(n => <option key={n} value={n} />)}
-            </datalist>
-          )}
           {/* Sticky total (#11): total + Complete never scroll out of reach. */}
           <div className="mt-4 pt-4 border-t border-white/5 space-y-3 shrink-0 sticky bottom-0 bg-[#141414] pb-1">
             {discountNum > 0 && (
@@ -2908,17 +2898,6 @@ export default function Sales({
       {/* The one question, asked once, as a card and not a modal — and at the
           BOTTOM, so the products are above the fold on first open. She opens
           this app to sell; the question is not the reason she is here. */}
-      {showTradeQuestion && onSaveTrades && onDismissTradeQuestion && (
-        <div className="lg:hidden px-1">
-          <ShopTrades
-            settings={settings}
-            availableDepartments={availableDepartments}
-            onSave={onSaveTrades}
-            onDismiss={onDismissTradeQuestion}
-          />
-        </div>
-      )}
-
       {/* MOBILE CART SHEET */}
       <div className="lg:hidden">
         {cart.length > 0 && !isMobileCartOpen && !isQuickSale && (
@@ -2926,7 +2905,7 @@ export default function Sales({
             key={cart.reduce((sum, item) => sum + item.qty, 0)}
             aria-label={`Open cart, ${cart.reduce((sum, item) => sum + item.qty, 0)} items, total ${formatCurrency(total)}`}
             aria-haspopup="dialog" aria-controls="mobile-cart-sheet" aria-expanded={isMobileCartOpen}
-            className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-[55] bg-gold-brand text-black font-black flex items-center justify-center gap-2 px-5 py-4 rounded-2xl shadow-2xl border-2 border-black/20 active:scale-95 transition-all min-h-[52px] cursor-pointer animate-fab-pop">
+            className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-3 right-3 z-[55] bg-gold-brand text-black font-black flex items-center justify-center gap-2 px-5 py-4 rounded-2xl shadow-2xl border-2 border-black/20 active:scale-95 transition-all min-h-[52px] cursor-pointer animate-fab-pop">
             <ShoppingCart className="w-5 h-5" />
             <span className="text-sm uppercase font-display font-black">Cart ({cart.reduce((sum, item) => sum + item.qty, 0)}) • {formatCurrency(total)}</span>
           </button>
@@ -2949,18 +2928,18 @@ export default function Sales({
             </h3>
             <div className="flex items-center gap-3">
               {!simpleTill && cart.length > 0 && (
-                <button onClick={parkCurrent} className="text-xs text-zinc-400 font-semibold hover:text-gold-brand cursor-pointer touch-target">Park</button>
+                <button onClick={parkCurrent} className="h-10 px-3 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">Save bill</button>
               )}
               <button type="button" onClick={() => setIsMobileCartOpen(false)} aria-label={`Close ${t(lang, 'checkout')}`} data-dialog-initial-focus className="text-xs text-zinc-400 font-semibold hover:text-white cursor-pointer touch-target">{t(lang, 'closeBtn')}</button>
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto space-y-2 min-h-[150px] max-h-[40vh]">
+          <div className="shrink-0 overflow-y-auto space-y-2 mb-2 max-h-[30vh]">
             {renderParkedRows()}
             {cart.map(item => renderCompactCartRow(item, false))}
           </div>
           {renderPaymentEditor(false, 'boss-cust-mobile', true)}
           <div className="mt-4 sticky bottom-0 bg-[#141414] pb-[max(0.25rem,env(safe-area-inset-bottom))]">
-            {renderCheckoutFooter(true, true)}
+            {renderCheckoutFooter(true)}
           </div>
 
         </div>
@@ -3070,7 +3049,7 @@ export default function Sales({
                 {cart.map(item => renderCompactCartRow(item, true))}
               </div>
               {renderPaymentEditor(true, 'boss-cust-quick', true)}
-              {renderCheckoutFooter(true, true)}
+              {renderCheckoutFooter(true)}
 
         </div>
       )}
@@ -3078,6 +3057,9 @@ export default function Sales({
       )}
 
       {/* Other Modals */}
+      {payingPart && (
+        <PayPartModal items={cart} formatCurrency={formatCurrency} onClose={() => setPayingPart(false)} onConfirm={payPart} />
+      )}
       {serviceQtyProduct && (
         <div ref={serviceQtyRef} role="dialog" aria-modal="true" aria-label={`Add ${serviceQtyProduct.name}`} tabIndex={-1}>
           <ServiceQtyModal
@@ -3092,7 +3074,15 @@ export default function Sales({
       <ConfirmSaleModal
         isOpen={showConfirmSale}
         onClose={closeConfirmSale}
-        onConfirm={handleCompleteSale}
+        onConfirm={completeOnce}
+        customerName={customerName.trim()}
+        customerPhone={customerPhone || findProfile(customers, customerName)?.phone || ''}
+        onCustomerPhone={setCustomerPhone}
+        creditDue={creditDue}
+        onCreditDue={setCreditDue}
+        paymentReference={paymentReference}
+        onPaymentReference={setPaymentReference}
+        merchantCode={paymentMethod === 'MTN MoMo' ? settings?.momoMtnCode : paymentMethod === 'Airtel Money' ? settings?.momoAirtelCode : undefined}
         isCompleting={isCompleting}
         saveState={checkoutState}
         cart={cart}

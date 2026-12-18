@@ -139,16 +139,16 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
             </div>
           )}
           {isOutOfStock ? (
-            <div className="absolute top-2 right-2 bg-black/70 backdrop-blur-md text-rose-300 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-white/15 shadow-md uppercase tracking-[0.08em] leading-none">Sold out</div>
+            <div className="photo-badge absolute top-2 right-2 bg-black/70 backdrop-blur-md text-rose-300 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-white/15 shadow-md uppercase tracking-[0.08em] leading-none">Sold out</div>
           ) : inCart ? (
             <div className="absolute top-2 right-2 bg-gold-brand text-black text-[10px] font-bold px-2.5 py-1 rounded-lg border border-black/20 shadow-md tracking-[0.08em] leading-none tabular-nums">{cartQtyLabel} in cart</div>
           ) : !product.isService ? (
-            <div className="absolute top-2 right-2 bg-black/70 backdrop-blur-md text-zinc-200 text-[10px] font-semibold px-2.5 py-1 rounded-lg border border-white/15 shadow-md tracking-[0.08em] leading-none">{product.stockQty}</div>
+            <div className="photo-badge absolute top-2 right-2 bg-black/70 backdrop-blur-md text-zinc-200 text-[10px] font-semibold px-2.5 py-1 rounded-lg border border-white/15 shadow-md tracking-[0.08em] leading-none">{product.stockQty}</div>
           ) : null}
           {/* Price lives on the photo (bottom-left) so the + / Choose button can
               never squeeze it out on narrow phones. Solid chip, always legible. */}
           {!isOutOfStock && (
-            <div className="absolute bottom-2 left-2 bg-black/75 backdrop-blur-md text-gold-brand text-xs font-black px-2.5 py-1 rounded-lg border border-white/15 shadow-md tabular-nums leading-none">
+            <div className="photo-badge absolute bottom-2 left-2 bg-black/75 backdrop-blur-md text-gold-brand text-xs font-black px-2.5 py-1 rounded-lg border border-white/15 shadow-md tabular-nums leading-none">
               {priceLabel}
             </div>
           )}
@@ -208,20 +208,20 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
             they get a solid container + outline + shadow — never bare text/icons
             on the image. See video "icons lost in the image". */}
         {isOutOfStock ? (
-          <div className="absolute top-2 right-2 bg-black/70 backdrop-blur-md text-rose-300 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-white/15 shadow-md uppercase tracking-[0.08em] leading-none">Sold out</div>
+          <div className="photo-badge absolute top-2 right-2 bg-black/70 backdrop-blur-md text-rose-300 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-white/15 shadow-md uppercase tracking-[0.08em] leading-none">Sold out</div>
         ) : inCart && !product.isService ? (
           <div className="absolute top-2 right-2 bg-gold-brand text-black text-[10px] font-bold px-2.5 py-1 rounded-lg border border-black/20 shadow-md tracking-[0.08em] leading-none tabular-nums">{cartQtyLabel} in cart</div>
         ) : isLowStock ? (
-          <div className="absolute top-2 right-2 bg-black/70 backdrop-blur-md text-amber-300 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-white/15 shadow-md tracking-[0.08em] leading-none">Only {product.stockQty} left</div>
+          <div className="photo-badge absolute top-2 right-2 bg-black/70 backdrop-blur-md text-amber-300 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-white/15 shadow-md tracking-[0.08em] leading-none">Only {product.stockQty} left</div>
         ) : (
           !product.isService && (
-            <div className="absolute top-2 right-2 bg-black/70 backdrop-blur-md text-zinc-200 text-[10px] font-semibold px-2.5 py-1 rounded-lg border border-white/15 shadow-md tracking-[0.08em] leading-none">{product.stockQty}</div>
+            <div className="photo-badge absolute top-2 right-2 bg-black/70 backdrop-blur-md text-zinc-200 text-[10px] font-semibold px-2.5 py-1 rounded-lg border border-white/15 shadow-md tracking-[0.08em] leading-none">{product.stockQty}</div>
           )
         )}
         {/* Price lives on the photo (bottom-left) so the + / stepper can never
             squeeze it out on narrow phones. Solid chip, always legible. */}
         {!isOutOfStock && (
-          <div className="absolute bottom-2 left-2 bg-black/75 backdrop-blur-md text-gold-brand text-xs sm:text-[13px] font-black font-display px-2.5 py-1 rounded-lg border border-white/15 shadow-md tabular-nums leading-none">
+          <div className="photo-badge absolute bottom-2 left-2 bg-black/75 backdrop-blur-md text-gold-brand text-xs sm:text-[13px] font-black font-display px-2.5 py-1 rounded-lg border border-white/15 shadow-md tabular-nums leading-none">
             {priceLabel}{product.saleUnit ? <span className="text-[10px] font-semibold"> / {product.saleUnit}</span> : null}
           </div>
         )}

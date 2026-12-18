@@ -8,6 +8,7 @@ import { createHmac, createHash, pbkdf2Sync, randomBytes, randomInt, randomUUID,
 import { defaultEfrisConfig, sanitizeEfrisConfig, buildInvoicePayload, simulateSandbox, sendToProvider, saleVatTotal } from './efris.js';
 import { creditLimitDecision, normalizeCreditKey, summarizeCreditBalances } from './creditLimits.js';
 import { normalizeReportRange } from './reportRange.js';
+import { signupEnabled, currentShop, runInShop, shopAwareSql, shopDatabaseName, shopDatabaseUrl, accountPhone, accessUntil, extendedUntil, allowedWhenLapsed, SHOP_ID, TRIAL_DAYS, PRICE, FOUNDING_SHOPS, BUSINESS_TRADES, BUSINESS_AREAS, STARTER_ITEMS } from './shops.js';
 import { TILL_ROLE, managerAllowed, MANAGER_REQUIRED_CODE, selfUndoAllowed } from './authz.js';
 import { aggregateSaleLines, saleTotals, validatePayment, validateProductIdentity, discountRequiresManager, actorContext, structuredMetadata, buildAgingReport, normalizeBarcode, normalizeImei, roundMoney, inspectSaleIntegrity } from './businessRules.js';
 import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, validateCloseSession, validateHandover, validateExpense, validateCreditCollection, validateProductionPlan, validateSaleChangeRequest, planLineCost, parseProductRecipe, quantity, businessDate, recipeCostOnlyUpdate, isTillOwnedSettingsPayload, nearMissCategory } from './operationsRules.js';
@@ -21,6 +22,9 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '10mb' }));
+// Shop routing is registered below, once the database helpers exist.
+const shopRouting = express.Router();
+app.use(shopRouting);
 
 const DATABASE_URL = process.env.DATABASE_URL;
 // Neon cold starts (free tier pauses after idle) can take 10-12s. The default
@@ -29,7 +33,7 @@ const DATABASE_URL = process.env.DATABASE_URL;
 // Use a 30s fetch timeout + 2 retries so cold starts succeed without the
 // client ever seeing a 500. The fetchFunction is per-request, so the
 // AbortSignal is fresh each time (not a stale signal from startup).
-const sql = neon(DATABASE_URL, {
+const neonOptions = {
   fetchFunction: async (url, init) => {
     const MAX_RETRIES = 2;
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -63,11 +67,219 @@ const sql = neon(DATABASE_URL, {
     }
     throw new Error('unreachable fetch retry');
   },
-});
+};
+const mainSql = neon(DATABASE_URL, neonOptions);
+// Outside sign-up mode this is always mainSql.
+const sql = shopAwareSql(mainSql, (shopId) => neon(shopDatabaseUrl(DATABASE_URL, shopId), neonOptions));
 
 function asHandler(fn) {
   return (req, res, next) => fn(req, res, next).catch(next);
 }
+
+// ============================================
+// SIGN-UP: one deployment, many shops (SIGNUP_ENABLED=1). See api/shops.js.
+// ============================================
+const accountCache = new Map();
+const shopReady = new Map();
+
+async function accountById(id) {
+  const hit = accountCache.get(id);
+  if (hit && Date.now() - hit.at < 15_000) return hit.account;
+  const [account] = await mainSql`SELECT * FROM accounts WHERE id=${id}`;
+  if (accountCache.size > 2000) accountCache.clear();
+  accountCache.set(id, { account: account || null, at: Date.now() });
+  return account || null;
+}
+
+// Brings a shop's database up to the current schema once per server start.
+function ensureShopReady(shopId) {
+  if (!shopReady.has(shopId)) {
+    shopReady.set(shopId, runInShop(shopId, async () => {
+      // Hundreds of statements, so only once per release, not per cold start.
+      const stamp = await sql`SELECT value FROM settings WHERE key='schemaBuild'`.catch(() => []);
+      if (BUILD_COMMIT !== 'dev' && stamp[0]?.value === BUILD_COMMIT) return;
+      await initDBWithRetry();
+      await sql`INSERT INTO settings (key, value) VALUES ('schemaBuild', ${BUILD_COMMIT}) ON CONFLICT (key) DO UPDATE SET value=${BUILD_COMMIT}`;
+    }).catch((error) => {
+      shopReady.delete(shopId);
+      throw error;
+    }));
+  }
+  return shopReady.get(shopId);
+}
+
+function requestedShop(req) {
+  const upload = req.path.match(/^\/uploads\/s([a-f0-9]{16})-/);
+  if (upload) return upload[1];
+  const header = req.headers['authorization'] || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : (req.headers['x-auth-token'] || req.query?.token || '');
+  // Reading the shop from an unchecked token only picks the database; the
+  // signature is still verified, against that shop, before anything is served.
+  if (token) {
+    try { return JSON.parse(Buffer.from(String(token).split('.')[0], 'base64url').toString()).shop || ''; } catch { return ''; }
+  }
+  return String(req.headers['x-shop'] || '');
+}
+
+const MAIN_ONLY = /^\/api\/(admin|cron|m|account)\//;
+
+shopRouting.use(asHandler(async (req, res, next) => {
+  if (!signupEnabled() || MAIN_ONLY.test(req.path)) return next();
+  const shopId = requestedShop(req);
+  if (!SHOP_ID.test(shopId)) return next();
+  const account = await accountById(shopId);
+  if (!account) return res.status(401).json({ error: 'This shop account was not found', code: 'NO_SHOP' });
+  if (account.status === 'suspended') return res.status(403).json({ error: 'This shop is suspended — contact support.', code: 'SUSPENDED' });
+  if (req.path.startsWith('/api/') && Date.now() > accessUntil(account) && !allowedWhenLapsed(req.path)) {
+    return res.status(402).json({ error: 'Your free trial or payment has ended. Pay to continue.', code: 'PAYMENT_REQUIRED' });
+  }
+  await ensureShopReady(shopId);
+  runInShop(shopId, next);
+}));
+
+shopRouting.get('/api/account/config', (req, res) => res.json({ enabled: signupEnabled(), trialDays: TRIAL_DAYS }));
+
+shopRouting.use('/api/account', (req, res, next) => (signupEnabled() ? next() : res.status(404).json({ error: 'Not found' })));
+
+async function tooManyAttempts(key, limit, windowMs) {
+  const now = Date.now();
+  const [row] = await mainSql`SELECT failures, lastfailedat FROM auth_attempts WHERE id=${key}`;
+  const fresh = row && now - parseInt(row.lastfailedat || '0', 10) < windowMs;
+  if (fresh && row.failures >= limit) return true;
+  const failures = fresh ? row.failures + 1 : 1;
+  await mainSql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, ${failures}, ${String(now)}, '')
+    ON CONFLICT (id) DO UPDATE SET failures=${failures}, lastfailedat=${String(now)}`;
+  return false;
+}
+
+async function newPasswordHash(password) {
+  const salt = randomBytes(16).toString('hex');
+  return pinHashFormat(salt, await hashPinStrongRuntime(String(password), salt));
+}
+
+const sessionFor = async (account) => runInShop(account.id, async () => {
+  await ensureShopReady(account.id);
+  return {
+    shop: account.id,
+    shopName: account.shop_name,
+    // The password is the owner's, so it opens the shop as manager.
+    token: await signToken('manager'),
+    accessUntil: new Date(accessUntil(account)).toISOString(),
+  };
+});
+
+shopRouting.post('/api/account/signup', asHandler(async (req, res) => {
+  await initPromise;
+  const b = req.body || {};
+  const phone = accountPhone(b.phone);
+  const password = String(b.password || '');
+  const shopName = String(b.shopName || '').trim().slice(0, 60);
+  const pin = String(b.pin || '');
+  const business = Object.hasOwn(BUSINESS_TRADES, b.business) ? b.business : 'shop';
+  if (!phone) return res.status(400).json({ error: 'Enter a Ugandan phone number, like 0772 123456' });
+  if (password.length < 6 || password.length > 100) return res.status(400).json({ error: 'The password needs at least 6 characters' });
+  if (shopName.length < 2) return res.status(400).json({ error: 'Enter the name of your business' });
+  if (!/^\d{4}$/.test(pin)) return res.status(400).json({ error: 'The till PIN is 4 digits' });
+  // Each sign-up creates a database, so one address cannot make many.
+  if (await tooManyAttempts(`signup:${attemptKey(clientIp(req))}`, 5, 24 * 60 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many sign-ups from this connection today. Try again tomorrow.' });
+  }
+  const [taken] = await mainSql`SELECT id FROM accounts WHERE phone=${phone}`;
+  if (taken) return res.status(409).json({ error: 'That phone number already has an account. Log in instead.' });
+
+  const id = randomBytes(8).toString('hex');
+  const now = new Date();
+  const [{ n }] = await mainSql`SELECT COUNT(*)::int AS n FROM accounts`;
+  const account = {
+    id, shop_name: shopName, status: 'active', founding: n < FOUNDING_SHOPS,
+    trial_ends_at: new Date(now.getTime() + TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString(), paid_until: null,
+  };
+  await mainSql`INSERT INTO accounts (id, phone, password_hash, shop_name, business, status, founding, created_at, trial_ends_at)
+    VALUES (${id}, ${phone}, ${await newPasswordHash(password)}, ${shopName}, ${business}, 'active', ${account.founding}, ${now.toISOString()}, ${account.trial_ends_at})`;
+  try {
+    // The name is built from random hex only.
+    await mainSql.query(`CREATE DATABASE ${shopDatabaseName(id)}`);
+    await ensureShopReady(id);
+    const pinHash = await newPasswordHash(pin);
+    await runInShop(id, async () => {
+      for (const [key, value] of Object.entries({
+        pinHash, shopName, ownerPhone: phone, trades: JSON.stringify(BUSINESS_TRADES[business]),
+        themeId: 'gold', defaultPaymentMethod: 'Cash',
+        ...(BUSINESS_AREAS[business] ? { [BUSINESS_AREAS[business]]: 'true' } : {}),
+      })) {
+        await sql`INSERT INTO settings (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO UPDATE SET value=${value}`;
+      }
+      for (const [i, p] of (STARTER_ITEMS[business] || []).entries()) {
+        await sql`INSERT INTO products (id,name,category,cost,price,stockQty,lowStockThreshold,supplierId,isService)
+          VALUES (${`start-${i + 1}`}, ${p.name}, ${p.category}, 0, ${p.price}, 0, 0, '', true)`;
+      }
+      // Without this the PIN would open the till but not sign the owner in,
+      // and nobody could change a price.
+      await sql`INSERT INTO staff (id, name, role, pin_hash, active, created_at) VALUES (${`staff-${randomBytes(8).toString('hex')}`}, 'Owner', 'manager', ${pinHash}, true, ${now.toISOString()})`;
+    });
+    await mainSql`INSERT INTO tenants (id, name, plan, status) VALUES (${id}, ${shopName}, 'basic', 'active')`;
+  } catch (error) {
+    console.error('Sign-up failed:', error.message);
+    await mainSql`DELETE FROM accounts WHERE id=${id}`;
+    return res.status(500).json({ error: 'Could not create the shop. Please try again.' });
+  }
+  res.json(await sessionFor(account));
+}));
+
+shopRouting.post('/api/account/login', asHandler(async (req, res) => {
+  await initPromise;
+  const phone = accountPhone(req.body?.phone);
+  if (await tooManyAttempts(`login:${attemptKey(clientIp(req))}`, 10, 15 * 60 * 1000)
+    || (phone && await tooManyAttempts(`login:${phone}`, 10, 15 * 60 * 1000))) {
+    return res.status(429).json({ error: 'Too many attempts. Wait 15 minutes and try again.' });
+  }
+  const [account] = phone ? await mainSql`SELECT * FROM accounts WHERE phone=${phone}` : [];
+  if (!account || !(await verifyStoredPin(account.password_hash, String(req.body?.password || '')))) {
+    return res.status(401).json({ error: 'Wrong phone number or password' });
+  }
+  await mainSql`DELETE FROM auth_attempts WHERE id=${`login:${phone}`} OR id=${`login:${attemptKey(clientIp(req))}`}`;
+  res.json(await sessionFor(account));
+}));
+
+// The lock screen needs these before anyone can sign in to the till. The shop
+// id is 64 random bits known only to phones that logged in with the password.
+async function headerAccount(req, res) {
+  const id = String(req.headers['x-shop'] || '');
+  const account = SHOP_ID.test(id) ? await accountById(id) : null;
+  if (!account) res.status(401).json({ error: 'Log in again', code: 'NO_SHOP' });
+  return account;
+}
+
+shopRouting.get('/api/account/status', asHandler(async (req, res) => {
+  const account = await headerAccount(req, res);
+  if (!account) return;
+  const [pending] = await mainSql`SELECT amount, reference, created_at FROM billing_claims WHERE tenant_id=${account.id} AND status='pending' ORDER BY created_at DESC LIMIT 1`;
+  res.json({
+    shopName: account.shop_name,
+    trialEndsAt: account.trial_ends_at,
+    paidUntil: account.paid_until,
+    accessUntil: new Date(accessUntil(account)).toISOString(),
+    month: account.founding ? PRICE.foundingMonth : PRICE.month,
+    year: PRICE.year,
+    payTo: billingInstructions(),
+    pending: pending || null,
+  });
+}));
+
+shopRouting.post('/api/account/claim', asHandler(async (req, res) => {
+  const account = await headerAccount(req, res);
+  if (!account) return;
+  const amount = Math.round(Number(req.body?.amount) || 0);
+  const reference = String(req.body?.reference || '').trim().slice(0, 100);
+  if (!(amount > 0) || amount > 10_000_000) return res.status(400).json({ error: 'Enter the amount you paid' });
+  if (reference.length < 4) return res.status(400).json({ error: 'Enter the transaction ID from your payment message' });
+  const [{ n }] = await mainSql`SELECT COUNT(*)::int AS n FROM billing_claims WHERE tenant_id=${account.id} AND status='pending'`;
+  if (n >= 3) return res.status(429).json({ error: 'Your payments are waiting to be checked' });
+  await mainSql`INSERT INTO billing_claims (id, tenant_id, amount, method, reference, note, status, created_by_id, created_by_name, created_at)
+    VALUES (gen_random_uuid(), ${account.id}, ${amount}, 'momo', ${reference}, '', 'pending', '', ${account.shop_name}, NOW())`;
+  res.json({ success: true });
+}));
+
 
 const STARTED_AT = new Date().toISOString();
 const BUILD_COMMIT = process.env.VERCEL_GIT_COMMIT_SHA || process.env.RENDER_GIT_COMMIT || (GENERATED_BUILD_COMMIT && GENERATED_BUILD_COMMIT !== 'dev' ? GENERATED_BUILD_COMMIT : 'dev');
@@ -339,6 +551,16 @@ async function initDB() {
     createdat TEXT NOT NULL, updatedat TEXT NOT NULL, client_write_id TEXT
   )`;
   try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_cwid ON customers(client_write_id) WHERE client_write_id IS NOT NULL`; } catch {}
+  // Table bills: an unpaid order held on the server so every phone sees it.
+  // A bill is closed, never deleted, when a till opens it — a repeated request
+  // on bad network then gets the same answer instead of losing the bill.
+  await sql`CREATE TABLE IF NOT EXISTS open_bills (
+    id TEXT PRIMARY KEY, branch TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
+    customer_name TEXT DEFAULT '', items JSONB NOT NULL, writes JSONB NOT NULL DEFAULT '[]',
+    staff_name TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    closed_at TEXT, closed_write TEXT DEFAULT ''
+  )`;
+  try { await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_open_bills_name ON open_bills(branch, (lower(name))) WHERE closed_at IS NULL`; } catch {}
   await sql`CREATE TABLE IF NOT EXISTS credit_eats (
     id TEXT PRIMARY KEY, customername TEXT NOT NULL, date TEXT NOT NULL,
     item TEXT NOT NULL, category TEXT DEFAULT 'Eatery',
@@ -470,7 +692,7 @@ async function initDB() {
       ['voided', 'BOOLEAN DEFAULT false'], ['voidedat', 'TEXT'], ['voidreason', 'TEXT'],
       ['voided_by', 'TEXT'], ['voided_by_name', 'TEXT'], ['refunded_by', 'TEXT'], ['refunded_by_name', 'TEXT'], ['refund_reason', 'TEXT'],
       ['discount_approved', 'BOOLEAN DEFAULT false'], ['discount_approved_by', 'TEXT'], ['discount_approved_at', 'TEXT'], ['discount_reason', 'TEXT'],
-      ['tendered_amount', 'DOUBLE PRECISION'], ['payment_reference', 'TEXT'], ['idempotency_key', 'TEXT'],
+      ['tendered_amount', 'DOUBLE PRECISION'], ['payment_reference', 'TEXT'], ['credit_due', 'TEXT'], ['idempotency_key', 'TEXT'],
     ],
     expenses: [
       ['staffname', "TEXT DEFAULT ''"],
@@ -714,13 +936,20 @@ async function initDB() {
     current_period_end TIMESTAMP,
     cancel_at_period_end BOOLEAN DEFAULT false
   )`;
+  if (signupEnabled() && !currentShop()) {
+    await sql`CREATE TABLE IF NOT EXISTS accounts (
+      id TEXT PRIMARY KEY, phone TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+      shop_name TEXT NOT NULL, business TEXT NOT NULL DEFAULT 'shop', status TEXT NOT NULL DEFAULT 'active',
+      founding BOOLEAN NOT NULL DEFAULT false, created_at TEXT NOT NULL, trial_ends_at TEXT NOT NULL, paid_until TEXT
+    )`;
+  }
   // Ensure tenant record exists (idempotent)
   const tenantId = process.env.APP_TENANT_ID || 'imac-default';
   const shopNameRows = await sql`SELECT value FROM settings WHERE key='shopName'`;
   const configuredShopName = String(shopNameRows[0]?.value || '').trim().slice(0, 100);
   const existingTenant = await sql`SELECT id FROM tenants WHERE id = ${tenantId}`;
   if (existingTenant.length === 0) {
-    await sql`INSERT INTO tenants (id, name, plan, status) VALUES (${tenantId}, ${configuredShopName || 'IMAC Enterprises'}, 'basic', 'active')`;
+    await sql`INSERT INTO tenants (id, name, plan, status) VALUES (${tenantId}, ${configuredShopName || 'My Shop'}, 'basic', 'active')`;
   } else if (configuredShopName) {
     // Keep SaaS identity aligned with the existing POS shop; this does not
     // modify sales, products, settings, or any operational records.
@@ -870,6 +1099,8 @@ async function renderThumbnail(buf) {
   }
 }
 
+const uploadId = () => `${currentShop() ? `s${currentShop()}-` : ''}u-${randomUUID()}`;
+
 // Store a raw image or data: URL as an /uploads/<id>.jpg thumbnail. Returns the
 // public URL, or null when the input isn't a usable image. Base64 is converted
 // server-side so product rows (and JSON payloads) never carry data URIs.
@@ -892,7 +1123,7 @@ async function resolveImageUrl(url) {
   }
   const jpeg = await renderThumbnail(buf);
   if (!jpeg) return null;
-  const id = 'u-' + randomUUID();
+  const id = uploadId();
   await sql`INSERT INTO uploads (id, data, content_type, created_at) VALUES (${id}, ${jpeg}, 'image/jpeg', ${new Date().toISOString()})`;
   return `/uploads/${id}.jpg`;
 }
@@ -1273,12 +1504,14 @@ if (!skipWorkerBootstrap) {
   });
 }
 
-// Drinks are additive (ON CONFLICT DO NOTHING) and run for every shop — the
-// live till asked for them explicitly, so they must land even where
-// catalogSynced is already true or SEED_CATALOG was never set.
+// Drinks are additive (ON CONFLICT DO NOTHING). They belong to shops that took
+// the starter catalog; every other shop starts empty. They used to run for
+// everyone, so a new salon opened with 25 sodas and a made-up stock value.
 async function ensureDrinksSynced() {
-  const rows = await sql`SELECT value FROM settings WHERE key='drinksSynced'`;
-  if (rows.length && rows[0].value === 'true') return;
+  const rows = await sql`SELECT key, value FROM settings WHERE key IN ('drinksSynced', 'catalogSynced')`;
+  const flag = (key) => rows.some((row) => row.key === key && row.value === 'true');
+  if (flag('drinksSynced')) return;
+  if (process.env.SEED_CATALOG !== '1' && !flag('catalogSynced')) return;
   await syncDrinksMenu();
   await sql`INSERT INTO settings (key,value) VALUES ('drinksSynced','true') ON CONFLICT (key) DO UPDATE SET value='true'`;
 }
@@ -1315,17 +1548,19 @@ let AUTH_SECRET = process.env.AUTH_SECRET || null;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 // Cached token version; re-read from the DB at most every 10s so a revoke-all
 // on another serverless instance takes effect quickly without a per-request hit.
-let authVersionCache = { v: 0, at: 0 };
+const authVersionCaches = new Map();
 
 async function currentAuthVersion() {
-  if (Date.now() - authVersionCache.at < 10_000) return authVersionCache.v;
+  const shop = currentShop();
+  const cached = authVersionCaches.get(shop) || { v: 0, at: 0 };
+  if (Date.now() - cached.at < 10_000) return cached.v;
   try {
     const rows = await sql`SELECT value FROM settings WHERE key='authVersion'`;
     const v = rows.length ? parseInt(rows[0].value, 10) || 0 : 0;
-    authVersionCache = { v, at: Date.now() };
+    authVersionCaches.set(shop, { v, at: Date.now() });
     return v;
   } catch {
-    return authVersionCache.v;
+    return cached.v;
   }
 }
 
@@ -1336,7 +1571,8 @@ function sha256Hex(s) {
 async function signToken(role = TILL_ROLE, staffId = null) {
   const v = await currentAuthVersion();
   const exp = Date.now() + TOKEN_TTL_MS;
-  const payload = Buffer.from(JSON.stringify({ exp, v, role, staffId })).toString('base64url');
+  const shop = currentShop();
+  const payload = Buffer.from(JSON.stringify({ exp, v, role, staffId, ...(shop ? { shop } : {}) })).toString('base64url');
   const sig = createHmac('sha256', AUTH_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
@@ -1352,6 +1588,7 @@ async function verifyTokenPayload(token) {
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
     if (!data.exp || Date.now() > data.exp) return null;
+    if (String(data.shop || '') !== currentShop()) return null;
     if (typeof data.v === 'number' && data.v !== await currentAuthVersion()) return null;
     return data;
   } catch {
@@ -1382,6 +1619,12 @@ async function requireAuth(req, res, next) {
 
 async function staffCount() {
   const rows = await sql`SELECT COUNT(*)::int AS n FROM staff`;
+  return rows.length ? rows[0].n : 0;
+}
+
+/** Managers who can actually sign in, optionally leaving one person out. */
+async function activeManagerCount(exceptId = '') {
+  const rows = await sql`SELECT COUNT(*)::int AS n FROM staff WHERE role='manager' AND active=true AND id <> ${String(exceptId)}`;
   return rows.length ? rows[0].n : 0;
 }
 
@@ -1432,13 +1675,14 @@ const staffAliveCache = new Map();
 const STAFF_ALIVE_TTL_MS = 30 * 1000;
 async function staffStillThere(staffId) {
   const id = String(staffId);
-  const hit = staffAliveCache.get(id);
+  const cacheKey = `${currentShop()}:${id}`;
+  const hit = staffAliveCache.get(cacheKey);
   const now = Date.now();
   if (hit && now - hit.at < STAFF_ALIVE_TTL_MS) return hit.alive;
   const rows = await sql`SELECT id FROM staff WHERE id=${id} AND active=true`;
   const alive = rows.length > 0;
   if (staffAliveCache.size > 500) staffAliveCache.clear();
-  staffAliveCache.set(id, { alive, at: now });
+  staffAliveCache.set(cacheKey, { alive, at: now });
   return alive;
 }
 
@@ -1621,6 +1865,9 @@ app.post('/api/auth/verify', asHandler(async (req, res) => {
   // No PIN stored = first run / cleared PIN. The till still opens (onboarding
   // needs a live session), but the token is flagged so the client can warn,
   // and every open-till unlock is audited. Previously this path was silent.
+  if (!stored && signupEnabled()) {
+    return res.status(401).json({ error: 'Sign in with your phone number and password', code: 'NO_PIN' });
+  }
   if (!stored) {
     await audit('auth.open_till', 'Till opened with no PIN set — set one in Settings');
     const token = await signToken();
@@ -1628,7 +1875,7 @@ app.post('/api/auth/verify', asHandler(async (req, res) => {
   }
   if (!(await verifyStoredPin(stored, String(pin || '')))) {
     if (attempts.length === 0) {
-      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '')`;
+      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '') ON CONFLICT (id) DO UPDATE SET failures=auth_attempts.failures+1, lastfailedat=${String(now)}`;
     } else {
       const failures = (attempts[0].failures || 0) + 1;
       if (failures >= LOCKOUT_FAILURES) {
@@ -1703,7 +1950,7 @@ app.post('/api/staff/unlock', asHandler(async (req, res) => {
   const pin = String((req.body || {}).pin ?? '');
   const fail = async () => {
     if (!attempts.length) {
-      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '')`;
+      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '') ON CONFLICT (id) DO UPDATE SET failures=auth_attempts.failures+1, lastfailedat=${String(now)}`;
     } else {
       const n = (attempts[0].failures || 0) + 1;
       if (n >= LOCKOUT_FAILURES) {
@@ -1818,6 +2065,7 @@ const sseClients = new Set();
 function sseBroadcast(type, detail = '') {
   const payload = `event: ${type}\ndata: ${detail || Date.now()}\n\n`;
   for (const c of sseClients) {
+    if ((c.shop || '') !== currentShop()) continue;
     try { c.write(payload); } catch { sseClients.delete(c); }
   }
 }
@@ -1853,6 +2101,7 @@ app.get('/api/events', asHandler(async (req, res) => {
     Connection: 'keep-alive',
   });
   res.write(`: connected\n\n`);
+  res.shop = currentShop();
   sseClients.add(res);
   const keep = setInterval(() => { try { res.write(`: ping\n\n`); } catch {} }, 15000);
   const timeout = setTimeout(() => {
@@ -1880,7 +2129,7 @@ app.use((req, res, next) => {
 // Manager-only: a cashier must not be able to log out the whole shop.
 app.post('/api/auth/revoke-all', requireManager, asHandler(async (req, res) => {
   const r = await sql`UPDATE settings SET value = ((value::int) + 1)::text WHERE key='authVersion' RETURNING value::int AS v`;
-  authVersionCache = { v: r.length ? r[0].v : 0, at: Date.now() };
+  authVersionCaches.set(currentShop(), { v: r.length ? r[0].v : 0, at: Date.now() });
   await audit('auth.revoke_all', 'Logged out all devices');
   res.json({ success: true });
 }));
@@ -1937,7 +2186,7 @@ app.post('/api/uploads', express.raw({ type: () => true, limit: '8mb' }), asHand
   if (!buf.length) return res.status(400).json({ error: 'No image data' });
   const jpeg = await renderThumbnail(buf);
   if (!jpeg) return res.status(400).json({ error: 'Not a valid image' });
-  const id = 'u-' + randomUUID();
+  const id = uploadId();
   await sql`INSERT INTO uploads (id, data, content_type, created_at) VALUES (${id}, ${jpeg}, 'image/jpeg', ${new Date().toISOString()})`;
   res.json({ url: `/uploads/${id}.jpg` });
 }));
@@ -2319,6 +2568,8 @@ app.post('/api/sales', asHandler(async (req, res) => {
   const branch = text(s.branch, 80) || '';
   const creditKey = normalizeCreditKey(customerName || '');
   const isCreditSale = payment.paymentMethod === 'Credit / Book';
+  // A promise to pay is a calendar day. Anything else is dropped, not guessed.
+  const creditDue = isCreditSale && /^\d{4}-\d{2}-\d{2}$/.test(String(s.creditDue || '')) ? String(s.creditDue) : null;
   if (isCreditSale && !customerName) return res.status(400).json({ error: 'customerName is required for credit sales', code: 'CREDIT_CUSTOMER_REQUIRED' });
   const managerApproved = await requestIsManager(req);
   const threshold = Number(await readSettingValue('discountPinAbove')) || 0;
@@ -2423,8 +2674,8 @@ app.post('/api/sales', asHandler(async (req, res) => {
           ) AS outstanding
           FROM credit_guard g
         ), ins AS (
-          INSERT INTO sales (id,ordernumber,timestamp,items,subtotal,tax,total,paymentmethod,customername,discount,notes,branch,client_write_id,split,staffname,staff_id,actor_id,actor_name,actor_role,discount_approved,discount_approved_by,discount_approved_at,discount_reason,tendered_amount,payment_reference,idempotency_key)
-          SELECT ${saleId},${orderNumber},${serverNow},${JSON.stringify(items)},${totals.subtotal},${serverTax},${totals.total},${payment.paymentMethod},${customerName},${totals.discount || null},${effectiveNotes},${branch},${cwid},${splitJson},${staffName},${staffId},${actor.id},${actor.name},${actor.role},${discountApproved},${discountApproved ? actor.id : null},${discountApproved ? serverNow : null},${discountApproved ? 'manager threshold approval' : null},${payment.tendered},${text(s.paymentReference, 120)},${idempotencyKey}
+          INSERT INTO sales (id,ordernumber,timestamp,items,subtotal,tax,total,paymentmethod,customername,discount,notes,branch,client_write_id,split,staffname,staff_id,actor_id,actor_name,actor_role,discount_approved,discount_approved_by,discount_approved_at,discount_reason,tendered_amount,payment_reference,idempotency_key,credit_due)
+          SELECT ${saleId},${orderNumber},${serverNow},${JSON.stringify(items)},${totals.subtotal},${serverTax},${totals.total},${payment.paymentMethod},${customerName},${totals.discount || null},${effectiveNotes},${branch},${cwid},${splitJson},${staffName},${staffId},${actor.id},${actor.name},${actor.role},${discountApproved},${discountApproved ? actor.id : null},${discountApproved ? serverNow : null},${discountApproved ? 'manager threshold approval' : null},${payment.tendered},${text(s.paymentReference, 120)},${idempotencyKey},${creditDue}
           WHERE NOT EXISTS (SELECT 1 FROM short_lines)
             AND (NOT ${isCreditSale} OR NOT EXISTS (SELECT 1 FROM credit_state) OR EXISTS (SELECT 1 FROM credit_state WHERE outstanding + ${totals.total} <= cap) OR ${creditOverride})
           ON CONFLICT (id) DO NOTHING
@@ -4025,6 +4276,18 @@ app.get('/api/efris/status', asHandler(async (req, res) => {
 }));
 
 // === SETTINGS API ===
+// Settings are stored as text and decoded on the way out. Free-text ones must
+// stay text: a TIN or merchant code is all digits, and decoding turned it into
+// a number that the receipt then failed to print.
+const TEXT_SETTINGS = new Set([
+  'shopName', 'receiptFooter', 'ownerName', 'ownerPhone', 'creditBookName',
+  'shopPhone', 'shopLocation', 'shopTin', 'momoMtnCode', 'momoAirtelCode',
+]);
+function settingValue(r) {
+  if (TEXT_SETTINGS.has(r.key) && !String(r.value).startsWith('"')) return r.value;
+  try { return JSON.parse(r.value); } catch { return r.value; }
+}
+
 app.get('/api/settings', asHandler(async (req, res) => {
   const rows = await sql`SELECT * FROM settings`;
   const obj = {};
@@ -4034,7 +4297,7 @@ app.get('/api/settings', asHandler(async (req, res) => {
   ]);
   for (const r of rows) {
     if (BLOCKED_GET.has(r.key) || r.key.startsWith('sheet_last_') || r.key.endsWith('Migrated') || r.key === 'catalogSynced') continue;
-    try { obj[r.key] = JSON.parse(r.value); } catch { obj[r.key] = r.value; }
+    obj[r.key] = settingValue(r);
   }
   // hasPin is derived, not stored as a settings key in the response
   const pinRows = await sql`SELECT value FROM settings WHERE key='pinHash'`;
@@ -4751,6 +5014,82 @@ app.post('/api/credit-eats', asHandler(async (req, res) => {
 }));
 
 // === CUSTOMERS (Regulars directory) API ===
+// ---- Table bills ------------------------------------------------------
+// Any signed-in seller may add to or open a bill. Throwing one away without
+// payment needs a manager: that is how served food goes missing.
+const billText = (value, max) => String(value ?? '').trim().slice(0, max);
+
+function billLines(items) {
+  if (!Array.isArray(items) || items.length === 0 || items.length > 200) return null;
+  const lines = [];
+  for (const i of items) {
+    const qty = Number(i?.qty);
+    const unitPrice = Number(i?.unitPrice);
+    const lineTotal = Number(i?.lineTotal);
+    const productName = billText(i?.productName, 160);
+    if (!productName || !(qty > 0) || !(unitPrice >= 0) || !(lineTotal >= 0)) return null;
+    const line = { productId: billText(i.productId, 120), productName, qty, unitPrice, unitCost: Number(i.unitCost) || 0, lineTotal };
+    if (i.variantId) line.variantId = billText(i.variantId, 120);
+    if (i.variantLabel) line.variantLabel = billText(i.variantLabel, 120);
+    if (i.saleUnit) line.saleUnit = billText(i.saleUnit, 40);
+    if (Number(i.lineDiscount) > 0) line.lineDiscount = Number(i.lineDiscount);
+    lines.push(line);
+  }
+  return lines;
+}
+
+const mapBill = (r) => ({
+  id: r.id, name: r.name, customerName: r.customer_name || '', staffName: r.staff_name || '',
+  items: typeof r.items === 'string' ? JSON.parse(r.items) : r.items,
+  createdAt: r.created_at, updatedAt: r.updated_at,
+});
+
+app.get('/api/bills', asHandler(async (req, res) => {
+  const branch = billText(req.query.branch, 120);
+  const rows = await sql`SELECT * FROM open_bills WHERE closed_at IS NULL AND branch=${branch} ORDER BY created_at ASC LIMIT 200`;
+  res.json(rows.map(mapBill));
+}));
+
+// Saving under a name that is already open adds to that bill.
+app.post('/api/bills', asHandler(async (req, res) => {
+  const b = req.body || {};
+  const name = billText(b.name, 40);
+  const lines = billLines(b.items);
+  const writeId = billText(b.writeId, 80);
+  if (!name) return res.status(400).json({ error: 'The bill needs a table or customer name' });
+  if (!lines) return res.status(400).json({ error: 'The bill has no valid items' });
+  if (!writeId) return res.status(400).json({ error: 'writeId is required' });
+  const actor = await requestActor(req);
+  const now = new Date().toISOString();
+  const seen = JSON.stringify([writeId]);
+  const rows = await sql`INSERT INTO open_bills (id, branch, name, customer_name, items, writes, staff_name, created_at, updated_at)
+    VALUES (${'bill-' + randomUUID()}, ${billText(b.branch, 120)}, ${name}, ${billText(b.customerName, 120)},
+      ${JSON.stringify(lines)}::jsonb, ${seen}::jsonb, ${actor?.name || billText(b.staffName, 80)}, ${now}, ${now})
+    ON CONFLICT (branch, (lower(name))) WHERE closed_at IS NULL DO UPDATE SET
+      items = CASE WHEN open_bills.writes @> ${seen}::jsonb THEN open_bills.items ELSE open_bills.items || excluded.items END,
+      writes = CASE WHEN open_bills.writes @> ${seen}::jsonb THEN open_bills.writes ELSE open_bills.writes || excluded.writes END,
+      customer_name = COALESCE(NULLIF(excluded.customer_name, ''), open_bills.customer_name),
+      updated_at = excluded.updated_at
+    RETURNING *`;
+  res.json(mapBill(rows[0]));
+}));
+
+async function closeBill(req, res, action) {
+  const id = billText(req.body?.id, 80);
+  const writeId = billText(req.body?.writeId, 80);
+  if (!id || !writeId) return res.status(400).json({ error: 'id and writeId are required' });
+  const rows = await sql`UPDATE open_bills SET closed_at=${new Date().toISOString()}, closed_write=${writeId}
+    WHERE id=${id} AND (closed_at IS NULL OR closed_write=${writeId}) RETURNING *`;
+  if (!rows.length) return res.status(409).json({ error: 'Someone else already opened this bill', code: 'BILL_GONE' });
+  const bill = mapBill(rows[0]);
+  const total = bill.items.reduce((s, i) => s + (Number(i.lineTotal) || 0), 0);
+  await audit(action, `${bill.name}: ${bill.items.length} line(s), ${total}`, await requestActor(req));
+  res.json(bill);
+}
+
+app.post('/api/bills/take', asHandler((req, res) => closeBill(req, res, 'bill.open')));
+app.post('/api/bills/discard', requireManager, asHandler((req, res) => closeBill(req, res, 'bill.discard')));
+
 app.get('/api/customers', asHandler(async (req, res) => {
   const rows = await sql`SELECT * FROM customers ORDER BY name ASC`;
   res.json(rows.map(mapCustomer));
@@ -5233,7 +5572,8 @@ app.get('/api/money-handover/pending', requireManager, asHandler(async (req, res
   if (actor.id) {
     if (scope === 'recipient') {
       params.push(actor.id);
-      where.push(`(recipient_id = $${params.length} OR (recipient_id IS NULL AND to_type IN ('owner', 'manager')))`);
+      // Nobody is asked to confirm money they themselves sent.
+      where.push(`(recipient_id = $${params.length} OR (recipient_id IS NULL AND to_type IN ('owner', 'manager') AND actor_id IS DISTINCT FROM $${params.length}))`);
     } else {
       params.push(actor.id);
       where.push(`(recipient_id = $${params.length} OR actor_id = $${params.length})`);
@@ -5460,7 +5800,7 @@ app.get('/api/boot', asHandler(async (req, res) => {
   ]);
   for (const r of settingsRows) {
     if (BLOCKED_BOOT.has(r.key) || r.key.startsWith('sheet_last_') || r.key.endsWith('Migrated') || r.key === 'catalogSynced') continue;
-    try { obj[r.key] = JSON.parse(r.value); } catch { obj[r.key] = r.value; }
+    obj[r.key] = settingValue(r);
   }
   const pinRows = await sql`SELECT 1 FROM settings WHERE key='pinHash' AND value <> ''`;
   const hasPin = pinRows.length > 0;
@@ -5971,7 +6311,7 @@ const PORTABLE_TABLES = [
     key: 'sales', table: 'sales', map: mapSale, scope: { timeColumn: 'timestamp' },
     restore: {
       idKey: 'id', idColumn: 'id',
-      columns: ['id', 'ordernumber', 'timestamp', 'items', 'subtotal', 'tax', 'total', 'paymentmethod', 'customername', 'discount', 'notes', 'refunded', 'refundedat', 'branch', 'client_write_id', 'split', 'staffname', 'staff_id', 'actor_id', 'actor_name', 'actor_role', 'voided', 'voidedat', 'tendered_amount', 'payment_reference', 'refund_reason', 'refunded_by', 'refunded_by_name', 'voidreason', 'voided_by', 'voided_by_name', 'efris_status', 'efris_invoice_no', 'efris_fdn', 'efris_verify', 'efris_at', 'efris_error'],
+      columns: ['id', 'ordernumber', 'timestamp', 'items', 'subtotal', 'tax', 'total', 'paymentmethod', 'customername', 'discount', 'notes', 'refunded', 'refundedat', 'branch', 'client_write_id', 'split', 'staffname', 'staff_id', 'actor_id', 'actor_name', 'actor_role', 'voided', 'voidedat', 'tendered_amount', 'payment_reference', 'credit_due', 'refund_reason', 'refunded_by', 'refunded_by_name', 'voidreason', 'voided_by', 'voided_by_name', 'efris_status', 'efris_invoice_no', 'efris_fdn', 'efris_verify', 'efris_at', 'efris_error'],
       row: (s) => ({
         id: s.id, ordernumber: s.orderNumber, timestamp: s.timestamp,
         items: jsonColumn(s.items, '[]'), subtotal: num(s.subtotal), tax: num(s.tax),
@@ -5987,7 +6327,7 @@ const PORTABLE_TABLES = [
         voided_by: s.voidedBy || undefined, voided_by_name: text(s.voidedByName, 80) || undefined,
         staffname: text(s.staffName, 80) || '', staff_id: s.staffId || undefined,
         actor_id: s.actorId || undefined, actor_name: text(s.actorName, 80) || undefined, actor_role: text(s.actorRole, 30) || undefined,
-        tendered_amount: s.tenderedAmount == null ? undefined : num(s.tenderedAmount), payment_reference: text(s.paymentReference, 120) || undefined,
+        tendered_amount: s.tenderedAmount == null ? undefined : num(s.tenderedAmount), payment_reference: text(s.paymentReference, 120) || undefined, credit_due: text(s.creditDue, 10) || undefined,
         client_write_id: s.clientWriteId || undefined,
         split: splitTendersJson(s.splitTenders != null ? s.splitTenders : s.split),
         efris_status: text(s.efrisStatus, 30) || undefined,
@@ -6618,6 +6958,9 @@ async function readSettingValue(key) {
 const sheetRetryQueue = [];
 let sheetRetryTimer = null;
 async function pushToSheet(type, data) {
+  // The retry queue is shared by the whole process, so shops on a shared
+  // deployment do not get the Sheets copy.
+  if (currentShop()) return;
   try {
     const url = await readSettingValue('sheetsUrl');
     if (!url || typeof url !== 'string' || !/^https:\/\//.test(url)) return;
@@ -7006,6 +7349,7 @@ function mapSale(r) {
     discountApproved: !!r.discount_approved, discountApprovedBy: r.discount_approved_by || undefined,
     tenderedAmount: r.tendered_amount == null ? undefined : r.tendered_amount,
     paymentReference: r.payment_reference || undefined,
+    creditDue: r.credit_due || undefined,
     efrisStatus: r.efris_status || 'none',
     efrisInvoiceNo: r.efris_invoice_no || '',
     efrisFdn: r.efris_fdn || '',
@@ -7118,6 +7462,15 @@ app.post('/api/staff', requireManager, asHandler(async (req, res) => {
   const name = text(b.name, 80);
   const role = b.role === 'manager' ? 'manager' : 'cashier';
   if (!name) return res.status(400).json({ error: 'Staff name is required' });
+  // The moment one staff row exists, the till PIN stops being the owner. If that
+  // row is a cashier, nobody can open Settings, add a manager or set a rescue
+  // PIN ever again — so a cashier can only be added once a manager exists.
+  if (role !== 'manager' && !(await activeManagerCount())) {
+    return res.status(409).json({
+      error: 'Add a manager first. Without one, nobody could open Settings or reports on this till.',
+      code: 'MANAGER_FIRST',
+    });
+  }
   const nameClash = (await sql`SELECT id, active FROM staff`).find((row) => sameStaffName(row.name, name));
   if (nameClash) {
     return res.status(409).json({
@@ -7161,6 +7514,15 @@ app.put('/api/staff/:id', requireManager, asHandler(async (req, res) => {
   const role = b.role !== undefined ? (b.role === 'manager' ? 'manager' : 'cashier') : rows[0].role;
   const active = b.active !== undefined ? !!b.active : !!rows[0].active;
   if (!name) return res.status(400).json({ error: 'Staff name is required' });
+  // Turning off or demoting the only manager locks the shop out exactly like
+  // deleting them, so it is refused the same way.
+  const wasManager = rows[0].role === 'manager' && !!rows[0].active;
+  if (wasManager && (role !== 'manager' || !active) && !(await activeManagerCount(req.params.id))) {
+    return res.status(400).json({
+      error: `${rows[0].name} is the only manager on this till. Make someone else a manager first.`,
+      code: 'LAST_MANAGER',
+    });
+  }
   if (!sameStaffName(rows[0].name, name)) {
     const renameClash = (await sql`SELECT id, active FROM staff WHERE id <> ${req.params.id}`).find((row) => sameStaffName(row.name, name));
     if (renameClash) {
@@ -7204,7 +7566,7 @@ app.delete('/api/staff/:id', requireManager, asHandler(async (req, res) => {
     const others = await sql`SELECT id FROM staff WHERE id <> ${req.params.id} AND role='manager' AND active=true`;
     if (!others.length) {
       return res.status(400).json({
-        error: `${person.name} is the only manager on this till. Make someone else a manager first, or turn this one off instead — off keeps their PIN and their history.`,
+        error: `${person.name} is the only manager on this till. Make someone else a manager first, then remove them.`,
         code: 'LAST_MANAGER',
       });
     }
@@ -7237,7 +7599,7 @@ app.post('/api/staff/verify', asHandler(async (req, res) => {
   }
   const fail = async () => {
     if (!attempts.length) {
-      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '')`;
+      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '') ON CONFLICT (id) DO UPDATE SET failures=auth_attempts.failures+1, lastfailedat=${String(now)}`;
     } else {
       const n = (attempts[0].failures || 0) + 1;
       if (n >= LOCKOUT_FAILURES) {
@@ -7386,9 +7748,10 @@ app.post('/api/subscription', requireSuperAdmin, asHandler(async (req, res) => {
 app.get('/api/plans', asHandler(async (req, res) => {
   // Ugandan shops pay in shillings; keep the USD price as the reference.
   const plans = [
-    { key: 'starter', name: 'Starter', price: 20, priceUgx: 80000, features: ['offline mode', '1 till', 'daily close + credit book'] },
-    { key: 'growth', name: 'Growth', price: 45, priceUgx: 180000, features: ['everything in Starter', 'up to 3 tills', 'recipes + production plans', 'priority support'] },
-    { key: 'scale', name: 'Scale', price: 90, priceUgx: 360000, features: ['unlimited tills', 'multi-branch', 'full API access', 'dedicated support'] }
+    // One plan, two ways to pay. Keep in step with landing/index.html,
+    // landing/terms.html and BILLING_PLAN_PRESETS in src/App.tsx.
+    { key: 'monthly', name: 'Monthly', priceUgx: 20000, period: 'month', features: ['everything included'] },
+    { key: 'yearly', name: 'Yearly', priceUgx: 185000, period: 'year', features: ['everything included', 'saves 55,000 over a year'] },
   ];
   res.json({ plans });
 }));
@@ -7419,10 +7782,11 @@ function billingInstructions() {
 // GET /api/billing/status - manager sees this shop's plan, payment
 // instructions, and its own claims (pending first, then the last few decided).
 app.get('/api/billing/status', requireManager, asHandler(async (req, res) => {
-  const tenantId = process.env.APP_TENANT_ID || 'imac-default';
-  const tenant = await sql`SELECT id, name, plan, status FROM tenants WHERE id = ${tenantId}`;
-  const subscription = await sql`SELECT id, status, plan, current_period_end, cancel_at_period_end FROM subscriptions WHERE tenant_id = ${tenantId}`;
-  const claims = await sql`SELECT id, amount, method, reference, note, status, created_at, decided_at, decided_by FROM billing_claims WHERE tenant_id = ${tenantId} ORDER BY created_at DESC LIMIT 20`;
+  const tenantId = currentShop() || process.env.APP_TENANT_ID || 'imac-default';
+  const db = currentShop() ? mainSql : sql;
+  const tenant = await db`SELECT id, name, plan, status FROM tenants WHERE id = ${tenantId}`;
+  const subscription = await db`SELECT id, status, plan, current_period_end, cancel_at_period_end FROM subscriptions WHERE tenant_id = ${tenantId}`;
+  const claims = await db`SELECT id, amount, method, reference, note, status, created_at, decided_at, decided_by FROM billing_claims WHERE tenant_id = ${tenantId} ORDER BY created_at DESC LIMIT 20`;
   res.json({
     tenant: tenant[0] || null,
     subscription: subscription[0] || null,
@@ -7442,9 +7806,10 @@ app.post('/api/billing/claims', requireManager, asHandler(async (req, res) => {
   if (!(num > 0)) return res.status(400).json({ error: 'Enter the amount you paid', code: 'INVALID_AMOUNT' });
   if (!(method in CLAIM_METHODS)) return res.status(400).json({ error: 'Choose how you paid', code: 'INVALID_METHOD' });
   if (num > 10_000_000) return res.status(400).json({ error: 'Amount looks too large — check it', code: 'INVALID_AMOUNT' });
-  const tenantId = process.env.APP_TENANT_ID || 'imac-default';
+  const tenantId = currentShop() || process.env.APP_TENANT_ID || 'imac-default';
   const actor = await requestActor(req);
-  const rows = await sql`INSERT INTO billing_claims (id, tenant_id, amount, method, reference, note, status, created_by_id, created_by_name, created_at)
+  const db = currentShop() ? mainSql : sql;
+  const rows = await db`INSERT INTO billing_claims (id, tenant_id, amount, method, reference, note, status, created_by_id, created_by_name, created_at)
     VALUES (gen_random_uuid(), ${tenantId}, ${num}, ${method}, ${String(reference || '').slice(0, 255)}, ${String(note || '').slice(0, 500)}, 'pending', ${String(actor?.id || '')}, ${String(actor?.name || '')}, NOW())
     RETURNING id, amount, method, reference, status, created_at`;
   await audit('billing.claim', `Claim ${rows[0].id}: ${num} ${method} (ref ${String(reference || '').slice(0, 40) || 'none'})`, actor);
@@ -7625,6 +7990,14 @@ async function recordShopPayment(tenantId, amount, method, reference) {
   if (!(num > 0) || !method) return null;
   const rows = await sql`INSERT INTO payment_log (id, tenant_id, amount, method, reference, created_at) VALUES (gen_random_uuid(), ${String(tenantId)}, ${num}, ${String(method).slice(0, 50)}, ${String(reference || '').slice(0, 255)}, NOW()) ON CONFLICT (id) DO NOTHING RETURNING id`;
   const paymentId = rows[0]?.id || null;
+  if (signupEnabled() && SHOP_ID.test(String(tenantId))) {
+    const [account] = await sql`SELECT * FROM accounts WHERE id=${String(tenantId)}`;
+    const until = account && extendedUntil(account, num);
+    if (until) {
+      await sql`UPDATE accounts SET paid_until=${until} WHERE id=${account.id}`;
+      accountCache.delete(account.id);
+    }
+  }
   try {
     const refs = await sql`SELECT r.id, r.marketer_id, m.commission_pct FROM referrals r JOIN marketers m ON m.id = r.marketer_id WHERE r.tenant_id = ${String(tenantId)} AND m.active = true`;
     for (const r of refs) {
@@ -7679,7 +8052,7 @@ app.get('/api/admin/shop/settings', requireSuperAdmin, asHandler(async (req, res
   const settings = {};
   for (const r of rows) {
     if (ADMIN_BLOCKED_SETTINGS.has(r.key) || r.key.startsWith('sheet_last_') || r.key.endsWith('Migrated') || r.key === 'catalogSynced') continue;
-    try { settings[r.key] = JSON.parse(r.value); } catch { settings[r.key] = r.value; }
+    settings[r.key] = settingValue(r);
   }
   const pinRows = await sql`SELECT value FROM settings WHERE key='pinHash'`;
   settings.hasPin = !!(pinRows.length && pinRows[0].value);
@@ -7723,7 +8096,7 @@ app.post('/api/admin/shop/onboard', requireSuperAdmin, asHandler(async (req, res
   const { shopName, plan, pin, ownerPhone, marketerCode } = req.body || {};
   const cleanName = String(shopName || '').trim().slice(0, 100);
   if (!cleanName) return res.status(400).json({ error: 'shopName is required' });
-  const cleanPlan = ['basic', 'starter', 'growth', 'scale', 'pro', 'enterprise'].includes(String(plan)) ? String(plan) : 'basic';
+  const cleanPlan = ['basic', 'monthly', 'yearly', 'starter', 'growth', 'scale', 'pro', 'enterprise'].includes(String(plan)) ? String(plan) : 'basic';
   const tenantId = process.env.APP_TENANT_ID || 'imac-default';
   const existing = await sql`SELECT id FROM tenants WHERE id = ${tenantId}`;
   if (existing.length === 0) {

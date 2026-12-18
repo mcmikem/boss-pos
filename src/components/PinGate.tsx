@@ -134,11 +134,11 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
           <p className="text-xs text-zinc-500 font-bold uppercase tracking-wider mb-2">
             {stickyName ? `Still ${stickyName} — till PIN opens` : 'Enter your PIN'}
           </p>
-          {lockInfo.rapid && lockInfo.last ? (
+          {lockInfo.rapid && lockInfo.last && !lockInfo.last.reason.startsWith('boot') ? (
             <p className="text-[11px] text-amber-300 font-bold mb-1 max-w-[260px] text-center">
               Till keeps locking (last: {lockInfo.last.reason}) — after unlock, check Settings → Security for the full history.
             </p>
-          ) : lockInfo.last ? (
+          ) : lockInfo.last && !lockInfo.last.reason.startsWith('boot') ? (
             <p className="text-[10px] text-zinc-600 font-bold mb-1">Last lock: {lockInfo.last.reason}</p>
           ) : null}
 

@@ -9,7 +9,7 @@ import CategoryManager from './CategoryManager';
 import StocktakePanel from './StocktakePanel';
 import { RECIPE_UNITS, calculateRecipe, effectiveCost, emptyRecipe, suggestedFor, applySupplierPricesToRecipes } from '../utils/recipe';
 import { parseQty } from '../utils/units';
-import { expiryStatus, daysUntilExpiry } from '../utils/dates';
+import { expiryStatus, daysUntilExpiry, formatDate } from '../utils/dates';
 import { LABELS, MoneyHero, MoneyStat } from './Design';
 import { staleProducts } from '../utils/stale';
 import { quotesForProduct, bestQuoteFor, restockQtyFor, buildRestockMessage, supplierWhatsAppUrl } from '../utils/suppliers';
@@ -875,7 +875,7 @@ export default function Inventory({
       {staleList.length > 0 && (
         <details className="boss-card p-4">
           <summary className="text-xs font-black text-amber-400 uppercase tracking-widest cursor-pointer hover:text-amber-300 touch-target">
-            Clearance list ({staleList.length}) • {formatCurrency(deadCapital)} sleeping
+            Clearance list ({staleList.length}) • {formatCurrency(deadCapital)} stuck
           </summary>
           <div className="mt-2 space-y-1.5">
             {staleList.slice(0, 20).map(({ product, daysSince }) => (
@@ -888,7 +888,9 @@ export default function Inventory({
                 </div>
                 <p className="text-xs font-black text-amber-300 shrink-0 tabular-nums">{formatCurrency((product.cost || 0) * Math.max(0, product.stockQty))}</p>
                 <button onClick={async () => {
-                    const next = Math.max(0, Math.round(product.price * 0.8));
+                    const next = Math.max(0, Math.round((product.price * 0.8) / 100) * 100);
+                    const loses = next < (product.cost || 0);
+                    if (!window.confirm(`Change ${product.name} from ${formatCurrency(product.price)} to ${formatCurrency(next)}?${loses ? `\n\nThis is BELOW what it cost you (${formatCurrency(product.cost || 0)}). You lose money on each one.` : ''}`)) return;
                     const written = await onUpdateProduct({ ...product, price: next });
                     if (written === false) return;
                     triggerToast(`${product.name} cut to ${formatCurrency(next)} (−20%)`, 'success');
@@ -930,7 +932,7 @@ export default function Inventory({
                 className={`boss-card p-4 flex items-center justify-between cursor-pointer hover:border-gold-brand/40 group active:scale-[0.995] ${
                   isOutOfStock ? 'border-dashed border-rose-950 bg-rose-950/5' : ''
                 }`}>
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className={`w-11 h-11 border bg-[#0A0A0A] rounded-xl flex items-center justify-center text-zinc-400 shrink-0 ${
                     isOutOfStock ? 'border-rose-900' : isLowStock ? 'border-amber-600' : 'border-white/5'
                   }`}>
@@ -959,7 +961,7 @@ export default function Inventory({
                     )}
                   </div>
                 </div>
-                <div className="text-right flex items-start gap-4">
+                <div className="text-right flex items-start gap-2 shrink-0 max-w-[45%] pl-2">
                   {/* Two bare figures stacked, with nothing saying which was
                       which — and the lower one is sometimes a typed cost and
                       sometimes a recipe-derived one, so it is not even the same
@@ -1445,7 +1447,7 @@ export default function Inventory({
                   <div className="mt-1.5 space-y-1">
                     {hist.map((h, i) => (
                       <p key={`${h.at}-${i}`} className="text-[11px] text-zinc-500 font-bold tabular-nums">
-                        {new Date(h.at).toLocaleDateString()} • {formatCurrency(h.oldPrice)} → <span className="text-zinc-200">{formatCurrency(h.newPrice)}</span>
+                        {formatDate(h.at)} • {formatCurrency(h.oldPrice)} → <span className="text-zinc-200">{formatCurrency(h.newPrice)}</span>
                         {h.by ? <span className="text-zinc-600"> • {h.by}</span> : null}
                       </p>
                     ))}
@@ -1687,7 +1689,7 @@ export default function Inventory({
                 )}
                 {editingProduct && readAdjustLog().filter(e => e.productId === editingProduct.id).slice(0, 3).map(e => (
                   <p key={e.ts + e.qty} className="text-[10px] text-zinc-600 font-bold uppercase">
-                    {new Date(e.ts).toLocaleDateString()} • {e.type} {e.qty} • {e.reason}
+                    {formatDate(e.ts)} • {e.type} {e.qty} • {e.reason}
                   </p>
                 ))}
               </div>

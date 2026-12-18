@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { MousePointerClick, Volume2, VolumeX } from 'lucide-react';
-import { speak, stopSpeaking, isNarrationOn, setNarrationOn } from '../utils/narration';
+import { MousePointerClick } from 'lucide-react';
 
 // "Show me around": a silent-first guided tour in four short chapters (Sell,
 // Money, Stock, Reports). No character, no scribbles, no robot monologue —
@@ -10,13 +9,8 @@ import { speak, stopSpeaking, isNarrationOn, setNarrationOn } from '../utils/nar
 //   - it never points at a fallback: a missing target means an honest
 //     instruction card, and the step auto-advances the instant the real
 //     control appears (or the real action happens);
-//   - the overlay never eats taps — everything but the card passes through;
-//   - voice narrates each step, and when the browser blocks autoplay a
-//     "Tap for sound" pill appears instead of silence.
+//   - the overlay never eats taps — everything but the card passes through.
 const TOUR_KEY = 'boss_pos_tour_done';
-export const isTourDone = () => {
-  try { return localStorage.getItem(TOUR_KEY) === '1'; } catch { return false; }
-};
 
 type TourTab = 'sales' | 'inventory' | 'registers' | 'analytics';
 
@@ -40,7 +34,6 @@ interface Step {
   target: () => string | null;
   title: string;
   body: string;
-  voice: string;
   primaryLabel: string;
   primaryRun: 'next' | 'navigate' | 'finish';
   advance?: 'cart' | 'sale' | 'products' | 'tab';
@@ -127,8 +120,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
   const { cartCount, hasProducts, salesCount, activeTab } = signals;
   const [chapterIdx, setChapterIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
-  const [voiceOn, setVoiceOn] = useState<boolean>(() => isNarrationOn());
-  const [needTap, setNeedTap] = useState(false);
   const prevSales = useRef(salesCount);
   const vibrated = useRef('');
 
@@ -138,18 +129,10 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
   }, []);
 
   const finish = useCallback(() => {
-    stopSpeaking();
     try { localStorage.setItem(TOUR_KEY, '1'); } catch {}
     onDone();
   }, [onDone]);
-  useEffect(() => () => stopSpeaking(), []);
 
-  const toggleVoice = () => {
-    const next = !voiceOn;
-    setVoiceOn(next);
-    setNarrationOn(next);
-    if (!next) setNeedTap(false);
-  };
 
   // ---- live DOM reads (recomputed every render, so the guide tracks reality)
   const catalogTarget = firstVisible('#catalog-scroll-container .grid > *:first-child');
@@ -187,7 +170,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => (activeTab === 'inventory' ? firstVisible('#tour-add-product') : firstVisible('#inventory-nav-btn', '#more-nav-btn')),
           title: 'Stock the shelf first',
           body: activeTab === 'inventory' ? 'Tap the gold + button, save one product — I will wait here.' : 'Your shelf is empty. Open Stock and add one thing you sell.',
-          voice: 'Your shelf is empty. Open Stock and add one thing you sell.',
           primaryLabel: activeTab === 'inventory' ? 'Back to Sell' : 'Go to Stock',
           primaryRun: 'navigate' as const,
           advance: 'products' as const,
@@ -197,7 +179,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => catalogTarget,
           title: 'Tap the product',
           body: catalogTarget ? 'Tap the circled product — it drops into the cart.' : 'Back on the Sell screen, tap a product to drop it in the cart.',
-          voice: 'Tap the circled product. It drops straight into the cart.',
           primaryLabel: cartCount > 0 ? 'Next' : 'I tapped it',
           primaryRun: 'next' as const,
           advance: 'cart' as const,
@@ -210,10 +191,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
             : chargePhase === 'cash' ? 'Tap Cash, so the till knows how they paid.'
             : chargePhase === 'complete' ? 'Cash is picked — hit the big Complete sale button.'
             : 'Tap the gold Cart button to open your cart.',
-          voice: chargePhase === 'confirm' ? 'Last tap. Check the receipt, then Confirm.'
-            : chargePhase === 'cash' ? 'Tap Cash, so the till knows how they paid.'
-            : chargePhase === 'complete' ? 'Cash is picked. Hit the big Complete sale button.'
-            : 'Tap the gold cart button to open your cart.',
           primaryLabel: 'Next',
           primaryRun: 'next' as const,
           advance: 'sale' as const,
@@ -229,7 +206,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => null,
           title: 'Sale done — now the money',
           body: 'Every evening: count the drawer, move the money, keep tomorrow’s opening. Open Close day.',
-          voice: 'Sale done. Now the money. Open Close day.',
           primaryLabel: 'Open Close day',
           primaryRun: 'navigate' as const,
           advance: 'tab' as const,
@@ -239,7 +215,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => countedTarget,
           title: 'Count the drawer',
           body: countedTarget ? 'Type what you physically counted — the till shows what it expects.' : 'Find the drawer math card and type what you counted.',
-          voice: 'Type what you physically counted in the drawer.',
           primaryLabel: 'Next',
           primaryRun: 'next' as const,
         },
@@ -248,7 +223,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => recordTarget || firstVisible('#close-money button'),
           title: 'Move the money',
           body: recordTarget ? 'Record where every shilling went — float, cash, owner, bank.' : 'Tap Money out and capital to unfold it, then record where it went.',
-          voice: 'Record where every shilling went. Float, cash, owner, or bank.',
           primaryLabel: 'Next',
           primaryRun: 'next' as const,
         },
@@ -257,7 +231,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => capitalTarget,
           title: 'Keep tomorrow’s opening',
           body: capitalTarget ? 'Type what stays in the drawer — tomorrow opens with it.' : 'The keep-aside box sets tomorrow’s opening.',
-          voice: 'Keep tomorrow’s opening here. It carries to the next day.',
           primaryLabel: 'Next: Stock',
           primaryRun: 'next' as const,
         },
@@ -271,7 +244,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => null,
           title: 'Where stock lives',
           body: 'Everything you sell lives in Stock. Open it.',
-          voice: 'Stock lives here. Open it.',
           primaryLabel: 'Open Stock',
           primaryRun: 'navigate' as const,
           advance: 'tab' as const,
@@ -281,7 +253,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => firstVisible('#tour-add-product'),
           title: 'The gold + adds products',
           body: 'Name, price, how many — that is the whole form.',
-          voice: 'The gold plus adds a product. Name, price, how many.',
           primaryLabel: 'Next',
           primaryRun: 'next' as const,
         },
@@ -290,7 +261,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => firstVisible('#tour-stock-alert'),
           title: 'Low stock warns you here',
           body: 'This counter glows red — tap a row to restock before the shelf empties.',
-          voice: 'Low stock warns you here, before the shelf empties.',
           primaryLabel: 'Next: Reports',
           primaryRun: 'next' as const,
         },
@@ -304,7 +274,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => null,
           title: 'Did we make money?',
           body: 'Sales shows what sold first, then profit plus who owes you. Open it.',
-          voice: 'Sales answers: did we make money? Open it.',
           primaryLabel: 'Open Sales',
           primaryRun: 'navigate' as const,
           advance: 'tab' as const,
@@ -314,7 +283,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
           target: () => firstVisible('#tour-stats-grid'),
           title: 'Your three answers',
           body: 'Top seller, money in, profit kept — plus the How breakdown under profit.',
-          voice: 'Top seller, money in, profit kept. Your three answers.',
           primaryLabel: 'Finish',
           primaryRun: 'finish' as const,
         },
@@ -370,14 +338,6 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
   const selector = onTab ? rawSel : navSel;
   const { rect, stable } = useTarget(selector);
   const stepKey = `${cur.chapter}:${cur.step}:${selector || 'none'}`;
-
-  // Voice per step. Blocked autoplay (no gesture yet) surfaces a
-  // "Tap for sound" pill instead of silence.
-  useEffect(() => {
-    setNeedTap(false);
-    speak(cur.s.voice, { onStart: () => setNeedTap(false), onBlocked: () => setNeedTap(true) });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stepKey]);
 
   // Tiny haptic tick the first time the dot locks on (Android feel, free).
   useEffect(() => {
@@ -457,30 +417,10 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
                   className={`h-1.5 flex-1 rounded-full transition-colors ${i < cur.chapter ? 'bg-gold-brand' : i === cur.chapter ? 'bg-gold-brand/60' : 'bg-zinc-800'}`} />
               ))}
             </div>
-            {needTap ? (
-              <button onClick={() => speak(cur.s.voice, { onStart: () => setNeedTap(false), onBlocked: () => setNeedTap(true) })}
-                className="flex items-center gap-1.5 h-8 px-3 rounded-lg bg-gold-brand text-black text-[10px] font-black uppercase tracking-wider animate-pulse cursor-pointer" aria-label="Play sound">
-                <Volume2 className="w-4 h-4" /> Tap for sound
-              </button>
-            ) : (
-              <>
-                <button onClick={() => speak(cur.s.voice, { onStart: () => setNeedTap(false), onBlocked: () => setNeedTap(true) })} title="Hear it again"
-                  className="p-1.5 -m-1 text-zinc-500 hover:text-gold-brand transition-colors cursor-pointer" aria-label="Replay voice">
-                  <Volume2 className="w-4 h-4" />
-                </button>
-                <button onClick={toggleVoice} title={voiceOn ? 'Mute voice' : 'Unmute voice'}
-                  className="p-1.5 -m-1 text-zinc-500 hover:text-gold-brand transition-colors cursor-pointer" aria-label="Toggle voice">
-                  {voiceOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                </button>
-              </>
-            )}
           </div>
           <p className="text-[10px] font-black text-gold-brand uppercase tracking-widest">{ch.title} • {inPos + 1} of {inCh.length}</p>
           <h3 className="text-sm font-black text-white uppercase tracking-wider mt-0.5">{!onTab ? `Open ${cur.s.tabLabel}` : cur.s.title}</h3>
           <p className="text-xs text-zinc-300 font-bold mt-1 leading-relaxed">{shownBody}</p>
-          <p className="text-[9px] text-zinc-700 font-mono mt-2">
-            {typeof __BUILD_COMMIT__ === 'string' && __BUILD_COMMIT__ ? __BUILD_COMMIT__.slice(0, 7) : 'dev'} • {cur.s.id}
-          </p>
           <div className="flex gap-2 mt-4">
             <button onClick={runPrimary}
               className="flex-1 h-11 rounded-xl text-xs font-black uppercase tracking-wider transition-all active:scale-95 cursor-pointer bg-gold-brand text-black">

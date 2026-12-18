@@ -52,6 +52,11 @@ describe('staleProducts', () => {
     expect(stale[1].daysSince).toBe(98);
   });
 
+  it('does not call anything never-sold on a new till', () => {
+    expect(staleProducts([prod()], [], 30, '2026-09-07')).toEqual([]);
+    expect(staleProducts([prod()], [sale('p-2', '2026-09-01T10:00:00.000Z')], 30, '2026-09-07')).toEqual([]);
+  });
+
   it('skips services and out-of-stock items', () => {
     const products = [
       prod({ id: 'p-1', isService: true }),

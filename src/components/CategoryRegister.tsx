@@ -8,8 +8,10 @@ import StatementModal from './StatementModal';
 import BeginnerTip from './BeginnerTip';
 import { t } from '../utils/i18n';
 import type { CreditEat, CreditPayment, ProductionRegister, WastageLog, Product, MomoTransfer, Sale, Expense, StaffMember, ProductionPlanRecord } from '../types';
-import { localDayKey, localMonthKey, todayLocalKey, middayStamp, shiftDayKey } from '../utils/dates';
+import { localDayKey, localMonthKey, todayLocalKey, middayStamp, shiftDayKey, formatTime, formatDate } from '../utils/dates';
 import { daysOverdue, ageingBucket } from '../utils/creditAge';
+import { openCreditSales, type DebtPaymentMethod } from '../utils/creditSales';
+import { DebtMethodPicker } from './CreditsLedger';
 import { isDailyMakeCategory, CATEGORY_WORKFLOW_HINT } from '../utils/dailyMake';
 import {
   computeDayCash, getOpeningCapital, getClosingCapital, setClosingCapital,
@@ -20,6 +22,10 @@ import {
 import { pushNotice } from '../utils/notifications';
 import { isLiveSale } from '../utils/saleStatus';
 import { supplierWhatsAppUrl } from '../utils/suppliers';
+import SimpleClose from './SimpleClose';
+import { closeOptions, type CloseOption } from '../utils/closeOptions';
+import { allocateMoves, splitClose, type Move, type MoneyPlace } from '../utils/closeSplit';
+import CloseDayFloor from './CloseDayFloor';
 import { buildProductionPlan, plannableProducts } from '../utils/productionPlan';
 import { productionPlanApi } from '../api';
 import type { CloseSummaryDepartment } from '../utils/closeSummary';
@@ -33,6 +39,7 @@ type CapitalSaveResult =
   | { status: 'saved' | 'queued' | 'failed'; error?: string };
 
 interface CategoryRegisterProps {
+  phoneFor?: (name: string) => string | undefined;
   segments: string[];
   products: Product[];
   sales: Sale[];
@@ -46,7 +53,9 @@ interface CategoryRegisterProps {
   // cost the cashier the name, item and amount they just typed — the till
   // clears the form only once the entry is actually on the books.
   onAddCreditEat: (e: CreditEat) => void | boolean | Promise<void | boolean>;
-  onPayCreditEat: (id: string, amount: number) => void | boolean | Promise<void | boolean>;
+  onPayCreditEat: (id: string, amount: number, method?: DebtPaymentMethod) => void | boolean | Promise<void | boolean>;
+  /** Collect against a sale rung as Credit / Book at the till. */
+  onPayCredit?: (saleId: string, amount: number, method?: DebtPaymentMethod) => void | boolean | Promise<void | boolean>;
   // Wastage writes report the server's answer: a loss or tray count that was
   // refused must not be announced as logged, and a refused delete must not be
   // followed by the replacement row that was meant to replace it.
@@ -76,6 +85,8 @@ interface CategoryRegisterProps {
   creditBookName?: string;
   staff?: StaffMember[];
   eodCapital?: Record<string, number>;
+  /** Close-day options this shop uses. */
+  closeOn?: Record<CloseOption, boolean>;
   onSetEodCapital?: (category: string, value: number) => CapitalSaveResult | Promise<CapitalSaveResult>;
   formatCurrency: (val: number) => string;
   triggerToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -137,7 +148,7 @@ function formatDay(iso: string): string {
   if (!iso) return '—';
   const d = new Date(iso.length <= 10 ? `${iso}T00:00:00` : iso);
   if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  return formatDate(d);
 }
 
 // Compact money for chip sublabels: 5000 -> "5k".
@@ -176,7 +187,8 @@ const STEP_SECTION: Record<string, 'glance' | 'balance' | 'credit' | 'losses' | 
   'close-glance': 'glance',
 };
 
-function CloseSection({ id, icon: Icon, title, hint, open, onToggle, action, children }: {
+function CloseSection({ show = true, id, icon: Icon, title, hint, open, onToggle, action, children }: {
+  show?: boolean;
   id?: string;
   icon: (props: { className?: string }) => React.ReactNode;
   title: React.ReactNode;
@@ -186,6 +198,7 @@ function CloseSection({ id, icon: Icon, title, hint, open, onToggle, action, chi
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  if (!show) return null;
   return (
     <section id={id} className="boss-card rounded-2xl overflow-hidden scroll-mt-20">
       <div className="flex items-center gap-2 px-4 py-3">
@@ -229,10 +242,10 @@ function useArmedDelete(timeoutMs = 4000) {
 export default function CategoryRegister({
   segments, products, sales, expenses = [], creditEats, creditPayments = [], productionRegisters, wastageLogs,
   momoTransfers,
-  onAddCreditEat, onPayCreditEat,
+  onAddCreditEat, onPayCreditEat, onPayCredit, phoneFor,
   onAddWastage, onDeleteWastage, onAddMomoTransfer, onDeleteMomoTransfer,
   canManageMoneyOut = true, cashierHandover = false, onRequestManagerSignIn, moneyOutBlocked = false, closeSummaryError = '',
-  staffName, shopName, eodCapital, onSetEodCapital, formatCurrency, triggerToast, onBack, lang,
+  closeOn = closeOptions(undefined, undefined), staffName, shopName, eodCapital, onSetEodCapital, formatCurrency, triggerToast, onBack, lang,
   onPrintClose, onSendClose, onReopenDay, onCloseDayFinished, onShareCloseSummary, onCommitProductionPlan,
   ownerPhone = '', branch = '', pastClose = true, blind = false, notifyOwner = true,
   staff = [], ownerName = '', creditBookName = 'Credit book', closeSummaryAuto = true,
@@ -356,8 +369,12 @@ export default function CategoryRegister({
   const owesFor = (name: string): number => {
     const n = name.trim().toLowerCase();
     if (!n) return 0;
-    return creditEats.filter(e => !e.paid && (e.customerName || '').trim().toLowerCase() === n)
+    const book = creditEats.filter(e => !e.paid && (e.customerName || '').trim().toLowerCase() === n)
       .reduce((s, e) => s + Math.max(0, e.total - (e.paidAmount || 0)), 0);
+    const till = openCreditSales(sales, creditPayments)
+      .filter(r => r.customerName.trim().toLowerCase() === n)
+      .reduce((s, r) => s + r.due, 0);
+    return book + till;
   };
 
   const [showWasteForm, setShowWasteForm] = useState(false);
@@ -524,6 +541,7 @@ export default function CategoryRegister({
   };
 
   const [payId, setPayId] = useState<string | null>(null);
+  const [payMethod, setPayMethod] = useState<DebtPaymentMethod>('Cash');
   const [payAmount, setPayAmount] = useState('');
   const [statementFor, setStatementFor] = useState<string | null>(null);
 
@@ -550,6 +568,11 @@ export default function CategoryRegister({
   // ---- Credit book (named in Settings, never hardcoded here) ----
   const openCredits = catCreditEats.filter(e => !e.paid);
   const outstanding = openCredits.reduce((s, e) => s + (e.total - e.paidAmount), 0);
+  // Sales rung as "Credit / Book" at the till. Shown for the whole shop in every
+  // area: one basket can hold goods from several, and a debt must never be
+  // missing because the wrong area was open.
+  const creditSales = useMemo(() => openCreditSales(sales, creditPayments), [sales, creditPayments]);
+  const creditSalesDue = creditSales.reduce((s, r) => s + r.due, 0);
 
   // Close ticks: the genuine closing sequence — business, leftovers, money,
   // cash count. Persisted per day + department. Tapping a row jumps there.
@@ -590,7 +613,7 @@ export default function CategoryRegister({
       setSentSummaryBody('');
     }
   }, [summarySentKey]);
-  const finishCloseDay = async () => {
+  const finishCloseDay = async (confirmed = false) => {
     // Closing is LOCAL to this phone and scoped: a department close names only
     // that department, while a whole-shop close closes every department here.
     // Neither locks the server or any other phone. The question names what is
@@ -615,7 +638,7 @@ export default function CategoryRegister({
     const scopeCopy = closeScope === 'shop'
       ? 'This closes the whole shop for today on this phone only. It does not lock the server or other areas.'
       : `This closes ${selected} for today on this phone only. It does not lock the server or other departments.`;
-    if (!(await confirmDialog({
+    if (!confirmed && !(await confirmDialog({
       title: 'Close the day?',
       message: `${outstanding.length ? `${outstanding.join('. ')}. ` : ''}${scopeCopy} A manager has to reopen it on this phone.`,
       confirmLabel: 'Close the day',
@@ -749,18 +772,27 @@ export default function CategoryRegister({
     setShowCreditForm(false);
   };
 
+  // Both kinds of debt, in one shape, so one payment sheet serves them.
+  const payable = [
+    ...openCredits.map(c => ({ kind: 'book' as const, id: c.id, customerName: c.customerName, what: `${c.qty}× ${c.item}`, due: c.total - c.paidAmount })),
+    ...creditSales.map(r => ({ kind: 'sale' as const, id: r.sale.id, customerName: r.customerName, what: `Sale ${r.sale.orderNumber}`, due: r.due })),
+  ];
+  const startPay = (id: string, due: number) => { setPayId(id); setPayMethod('Cash'); setPayAmount(String(due)); };
+
   const handlePay = async () => {
     if (!payId) return;
-    const rec = openCredits.find(c => c.id === payId);
+    const rec = payable.find(c => c.id === payId);
     const amt = parseFloat(payAmount);
     if (!rec) return;
     if (isNaN(amt) || amt <= 0) { triggerToast('Enter a valid amount', 'error'); return; }
-    const remaining = rec.total - rec.paidAmount;
+    const remaining = rec.due;
     if (amt > remaining) { triggerToast(`Only ${fmt(remaining)} is outstanding`, 'error'); return; }
     setSavingCredit(true);
     let saved: void | boolean;
     try {
-      saved = await onPayCreditEat(payId, amt);
+      saved = rec.kind === 'sale'
+        ? (onPayCredit ? await onPayCredit(rec.id, amt, payMethod) : false)
+        : await onPayCreditEat(rec.id, amt, payMethod);
     } finally {
       setSavingCredit(false);
     }
@@ -1151,7 +1183,11 @@ export default function CategoryRegister({
   ];
   const MONEY_DEST = (!canManageMoneyOut && cashierHandover)
     ? MONEY_DEST_ALL.filter(d => d.key === 'manager')
-    : MONEY_DEST_ALL;
+    : MONEY_DEST_ALL.filter(d => closeOn[d.key === 'cash' ? 'keep' : d.key]);
+
+  useEffect(() => {
+    if (MONEY_DEST.length && !MONEY_DEST.some(d => d.key === momoDest)) setMomoDest(MONEY_DEST[0].key);
+  }, [MONEY_DEST, momoDest]);
 
   const handleSubmitMomo = async () => {
     const amt = Math.round(parseFloat(momoAmount) || 0);
@@ -1309,8 +1345,96 @@ export default function CategoryRegister({
     });
   }, [nextStep?.target, secStoreKey]);
 
+  // The simple close: record the count, the float and where the rest went,
+  // then close the whole shop once those figures have reached this screen.
+  const [showDetails, setShowDetails] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  useEffect(() => {
+    if (!finishing) return;
+    setFinishing(false);
+    void finishCloseDay(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finishing]);
+  const movedToday = (name: string) => {
+    const m = moneyOutByCategory(momoTransfers, todayKey)[name];
+    return m ? m.float + m.cash + m.owner + m.manager + m.bank : 0;
+  };
+  // The whole shop, or one department when the owner picked it.
+  const [simpleArea, setSimpleArea] = useState('');
+  const areaNames = closeOn.areas ? shopDepartments.filter((d) => d.expectedInDrawer > 0 || d.tookToday > 0).map((d) => d.category) : [];
+  const inArea = shopDepartments.filter((d) => !simpleArea || d.category === simpleArea);
+  const drawerLines = inArea.map((d) => ({ name: d.category, drawer: Math.max(0, d.expectedInDrawer - movedToday(d.category)) }));
+  const total = (pick: (name: string) => number) => inArea.reduce((a, d) => a + pick(d.category), 0);
+  const phoneIn = total((c) => (tenderToday[c] || { momo: 0 }).momo);
+  const soldIn = total((c) => todayCollectedByCategory[c] || 0);
+  const places: MoneyPlace[] = canManageMoneyOut
+    ? (['owner', 'float', 'bank', 'manager'] as const).filter((p) => closeOn[p])
+    : cashierHandover && closeOn.manager ? ['manager'] : [];
+  const finishSimple = async (counted: number, keep: number, moves: Move[], managerId: string) => {
+    const parts = splitClose(drawerLines, counted, keep);
+    for (const part of parts) {
+      // The count is taken before money leaves, so what already left is added back.
+      setCounted(part.name, part.counted + movedToday(part.name));
+      // Pin what this morning started with: tonight's float must not replace it.
+      try {
+        setClosingCapital(prevDayKey(todayKey), part.name, getOpeningCapital(todayKey, part.name, eodCapital));
+        setClosingCapital(todayKey, part.name, part.keep);
+      } catch {}
+      onSetEodCapital?.(part.name, part.keep);
+    }
+    const manager = (staff || []).find((p) => p.id === managerId);
+    for (const move of allocateMoves(parts, moves)) {
+      const saved = await onAddMomoTransfer({
+        id: `mt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        category: move.name, amount: move.amount, comment: 'Close day', createdAt: middayStamp(todayStr()), to: move.to, sentBy: staffName || '',
+        ...(move.to === 'owner' ? { recipientName: ownerName || 'Owner', recipientRole: 'owner' as const } : {}),
+        ...(move.to === 'manager' && manager ? { recipientId: manager.id, recipientName: manager.name, recipientRole: 'manager' as const } : {}),
+      });
+      if (saved === false) return false;
+    }
+    setCloseScope(simpleArea ? 'department' : 'shop');
+    if (simpleArea) setSelected(simpleArea);
+    setFinishing(true);
+    return true;
+  };
+  const openDetails = (section: string) => {
+    setShowDetails(true);
+    setTimeout(() => scrollToSection(section), 250);
+  };
+
+  if (!showDetails) {
+    return (
+      <SimpleClose
+        soldToday={soldIn} onPhone={phoneIn}
+        shouldHave={drawerLines.reduce((a, l) => a + l.drawer, 0)}
+        startOfDay={total((c) => getOpeningCapital(todayKey, c, eodCapital))} cashSales={Math.max(0, soldIn - phoneIn)}
+        spent={total((c) => drawerExpensesToday[c] || 0)}
+        movedEarlier={total(movedToday)}
+        canKeep={closeOn.keep}
+        areas={areaNames} area={simpleArea}
+        onArea={(name) => { setSimpleArea(name); setCloseScope(name ? 'department' : 'shop'); if (name) setSelected(name); }}
+        places={places} ownerName={ownerName || ''}
+        managers={(staff || []).filter((p) => p.role === 'manager' && p.active !== false && p.name !== staffName)}
+        blind={blind} closedAt={dayClosedAt}
+        formatCurrency={formatCurrency} onFinish={finishSimple} onDetails={() => setShowDetails(true)}
+        jobs={[
+          ...(closeOn.losses ? [{ label: 'Leftovers & spoilt', open: () => openDetails('close-losses') }] : []),
+          ...(closeOn.stock ? [{ label: 'Check stock', open: () => openDetails('close-balance') }] : []),
+          ...(closeOn.plan ? [{ label: 'Plan tomorrow', open: () => openDetails('close-plan') }] : []),
+          ...(closeOn.credit ? [{ label: 'Debts', open: () => openDetails('close-credit') }] : []),
+          { label: 'Money moved', open: () => openDetails('close-money') },
+          ...(onPrintClose ? [{ label: 'Print', open: () => onPrintClose(simpleArea || undefined) }] : []),
+        ]}
+        onShare={summarySentId ? () => void shareSentSummary() : notifyOwner && onSendClose ? () => onSendClose(simpleArea || undefined) : undefined}
+        onReopen={() => void reopenDay()}>
+        <CloseDayFloor sales={sales} dayKey={todayKey} branch={branch} fmt={fmt} />
+      </SimpleClose>
+    );
+  }
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 max-w-3xl mx-auto">
+      <button onClick={() => setShowDetails(false)} className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">← Simple close</button>
       {/* Header */}
       <div className="flex items-center gap-3">
         <div className="w-11 h-11 rounded-xl bg-amber-950/40 border border-amber-800/40 flex items-center justify-center">
@@ -1319,7 +1443,7 @@ export default function CategoryRegister({
         <div className="min-w-0">
           <h2 className="text-lg font-black text-white uppercase tracking-tight font-display">{t(lang, 'closeDayCta')}</h2>
           <p className="text-xs text-zinc-500 font-bold tabular-nums truncate">
-            {segments.length} area{segments.length === 1 ? '' : 's'} • {shopCash.unassigned > 0.5 ? `${fmt(shopCash.unassigned)} to assign` : 'all assigned'}{shopCash.variance != null && Math.abs(shopCash.variance) > 0.5 ? ` • ${shopCash.variance > 0 ? '+' : '−'}${fmt(Math.abs(shopCash.variance))} diff` : ' • counted ✓'}
+            {segments.length} area{segments.length === 1 ? '' : 's'} • {shopCash.unassigned > 0.5 ? `${fmt(shopCash.unassigned)} to assign` : 'all assigned'}{shopCash.variance != null && Math.abs(shopCash.variance) > 0.5 ? ` • ${shopCash.variance > 0 ? '+' : '−'}${fmt(Math.abs(shopCash.variance))} diff` : shopCash.variance == null ? ' • not counted yet' : ' • counted ✓'}
           </p>
         </div>
       </div>
@@ -1454,7 +1578,7 @@ export default function CategoryRegister({
               {dayClosedAt ? (
                 <div className="rounded-xl border border-emerald-600/40 bg-emerald-950/25 px-3 py-2.5">
                   <p className="text-xs font-black text-emerald-300 uppercase tracking-wider">
-                    Day closed ✓ {new Date(dayClosedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — tonight's records are locked as the closing record.
+                    Day closed ✓ {formatTime(dayClosedAt)} — tonight's records are locked as the closing record.
                   </p>
                   {summarySentId ? (
                     <div className="mt-2 flex items-center gap-2">
@@ -1480,7 +1604,7 @@ export default function CategoryRegister({
                 </div>
               ) : (
                 <>
-                  <button onClick={finishCloseDay}
+                  <button onClick={() => void finishCloseDay()}
                     className="w-full h-12 bg-gold-brand text-black rounded-xl text-sm font-black uppercase tracking-widest hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer font-display">
                     Close day
                   </button>
@@ -1568,6 +1692,8 @@ export default function CategoryRegister({
 
       {/* Flags live beneath their sections now (cash → Money, production →
           Balance); shop-level ones stay here. Managers only. */}
+      <CloseDayFloor sales={sales} dayKey={todayKey} branch={branch} fmt={fmt} />
+
       {(() => {
         const top = theftFlags.filter(f => f.kind !== 'unaccounted' && f.kind !== 'no-production' && f.kind !== 'momo').slice(0, 4);
         if (top.length === 0 || blind) return null;
@@ -1638,7 +1764,7 @@ export default function CategoryRegister({
                     }}
                     className="mt-1 w-full bg-zinc-900 border border-zinc-800 text-gold-brand rounded-lg h-11 px-2 text-base font-black tabular-nums focus:border-gold-brand outline-none text-center" />
                   {countSavedAt[selected] && (
-                    <p className="text-[9px] text-zinc-500 font-bold mt-1">Saved {new Date(countSavedAt[selected] as string).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+                    <p className="text-[9px] text-zinc-500 font-bold mt-1">Saved {formatTime(countSavedAt[selected] as string)}</p>
                   )}
                 </div>
                 <div className="bg-black/30 rounded-xl p-2.5">
@@ -1763,7 +1889,7 @@ export default function CategoryRegister({
             </div>
             <div className="grid grid-cols-3 gap-1.5">
               <div className="bg-black/30 rounded-lg px-2 py-1.5 text-center">
-                <p className="text-[9px] font-black text-zinc-500 uppercase">Float</p>
+                <p className="text-[9px] font-black text-zinc-500 uppercase">Opening cash</p>
                 <p className="text-xs font-black text-emerald-400 tabular-nums">{fmt(floatOutToday)}</p>
               </div>
               <div className="bg-black/30 rounded-lg px-2 py-1.5 text-center">
@@ -2038,7 +2164,7 @@ export default function CategoryRegister({
 
       {/* ============ DAILY BALANCE / CLOSE-OUT (daily-make only: made-sold-lost means nothing without production) ============ */}
       {showProduction && (
-      <CloseSection id="close-balance" icon={CalendarDays} title={t(lang, 'closeBalance')}
+      <CloseSection show={closeOn.stock} id="close-balance" icon={CalendarDays} title={t(lang, 'closeBalance')}
         hint={`${balanceRows.length} lines • ${totalAutoCarry} auto-carry`}
         open={secOpen.balance} onToggle={() => toggleSec('balance')}
         action={
@@ -2171,7 +2297,7 @@ export default function CategoryRegister({
 
 
       {/* ============ 2. REMAINING / EXPIRED (LOSES) ============ */}
-      <CloseSection id="close-losses" icon={PackageX} title="Leftovers & losses"
+      <CloseSection show={closeOn.losses} id="close-losses" icon={PackageX} title="Leftovers & losses"
         hint={`${todayLossCount} logged • lost ${fmt(todayWastage)}`}
         open={secOpen.losses} onToggle={() => toggleSec('losses')}
         action={
@@ -2316,8 +2442,10 @@ export default function CategoryRegister({
       </CloseSection>
 
       {/* ============ 1. ABABANJIBWA SENTE ============ */}
-      <CloseSection icon={Users} title={creditBookName}
-        hint={openCredits.length > 0 ? (blind ? `${openCredits.length} to collect` : `${formatCurrency(outstanding)} outstanding`) : 'Customers who still owe you — books clear'}
+      <CloseSection show={closeOn.credit} id="close-credit" icon={Users} title={creditBookName}
+        hint={openCredits.length + creditSales.length > 0
+          ? (blind ? `${openCredits.length + creditSales.length} to collect` : `${formatCurrency(outstanding + creditSalesDue)} still owed`)
+          : 'Nobody owes the shop'}
         open={secOpen.credit} onToggle={() => toggleSec('credit')}
         action={
           <button onClick={() => setShowCreditForm(v => !v)}
@@ -2402,7 +2530,33 @@ export default function CategoryRegister({
           </div>
         )}
 
-        {openCredits.length === 0 ? (
+        {creditSales.length > 0 && (
+          <div className="space-y-2 mb-3">
+            <p className="text-[11px] text-zinc-400 font-bold">Sold on credit at the till (whole shop)</p>
+            {creditSales.map(({ sale, customerName, due }) => (
+              <div key={sale.id} className="bg-zinc-900/50 border border-zinc-800/60 rounded-xl p-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-black text-white break-words">{customerName}</p>
+                    <p className="text-[11px] text-zinc-500 font-bold">{formatDay(localDayKey(sale.timestamp))} • {sale.orderNumber}</p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-sm font-black text-emerald-400 font-display tabular-nums">{formatCurrency(due)}</p>
+                    <p className="text-[11px] text-zinc-500 font-bold">of {formatCurrency(sale.total)}</p>
+                  </div>
+                </div>
+                {onPayCredit && (
+                  <button onClick={() => startPay(sale.id, due)}
+                    className="mt-2 w-full h-11 bg-emerald-600/15 text-emerald-400 border border-emerald-600/30 rounded-lg text-xs font-black cursor-pointer">
+                    {t(lang, 'recordPayment')}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {openCredits.length === 0 ? (creditSales.length > 0 ? null :
           <div className="text-center py-8">
             <Check className="w-10 h-10 text-emerald-500 mx-auto mb-2 opacity-40" />
             <p className="text-xs text-zinc-500 font-bold uppercase">No outstanding credit in {selected}</p>
@@ -2427,7 +2581,7 @@ export default function CategoryRegister({
                   </div>
                 </div>
                 <div className="flex gap-2 mt-2">
-                <button onClick={() => { setPayId(c.id); setPayAmount(String(c.total - c.paidAmount)); }}
+                <button onClick={() => startPay(c.id, c.total - c.paidAmount)}
                   className="flex-1 h-9 bg-emerald-600/15 text-emerald-400 border border-emerald-600/30 rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-emerald-600/25 cursor-pointer">
                   {t(lang, 'recordPayment')}
                 </button>
@@ -2441,9 +2595,9 @@ export default function CategoryRegister({
                     const msg = `Hello ${c.customerName}, reminder from ${shopName || 'our shop'}: ${c.qty}× ${c.item} (${formatDay(c.date)}) — balance ${formatCurrency(due)} of ${formatCurrency(c.total)}. Please clear it when you can. Thank you!`;
                     // wa.me share link needs no saved number: WhatsApp opens with
                     // the text prefilled and the cashier just picks the customer.
-                    const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                    const url = supplierWhatsAppUrl(phoneFor?.(c.customerName), msg) || `https://wa.me/?text=${encodeURIComponent(msg)}`;
                     const w = window.open(url, '_blank', 'noopener');
-                    if (w) triggerToast('Pick the customer in WhatsApp to send', 'success');
+                    if (w) triggerToast(phoneFor?.(c.customerName) ? 'Check the message, then send it' : 'Pick the customer in WhatsApp to send', 'success');
                     else triggerToast('Could not open WhatsApp — copy manually', 'error');
                   }}
                   title={`Remind ${c.customerName}`}
@@ -2459,7 +2613,7 @@ export default function CategoryRegister({
       </CloseSection>
 
       {planKitchen && (
-      <CloseSection id="close-plan" icon={ChefHat} title="Plan tomorrow"
+      <CloseSection show={closeOn.plan} id="close-plan" icon={ChefHat} title="Plan tomorrow"
         hint={tomorrowPlan ? `Committed: ${fmt(tomorrowPlan.total)} for ${tomorrowKey}` : `Work out ${tomorrowKey} from the recipes`}
         open={secOpen.plan} onToggle={() => toggleSec('plan')}
         action={
@@ -2551,7 +2705,7 @@ export default function CategoryRegister({
       )}
 
       {/* Money across all departments: the reconciliation detail. */}
-      <CloseSection id="close-glance" icon={LayoutGrid} title="Money across all departments"
+      <CloseSection show={closeOn.areas} id="close-glance" icon={LayoutGrid} title="Money across all departments"
         hint="per-department reconciliation"
         open={secOpen.glance} onToggle={() => toggleSec('glance')}>
       {/* Where the money is today — across ALL departments */}
@@ -2657,7 +2811,7 @@ export default function CategoryRegister({
               </button>
             </div>
             {(() => {
-              const rec = openCredits.find(c => c.id === payId);
+              const rec = payable.find(c => c.id === payId);
               if (!rec) return null;
               return (
                 <>
@@ -2668,16 +2822,17 @@ export default function CategoryRegister({
                     </div>
                     <div className="flex justify-between text-xs">
                       <span className="text-zinc-400">Item</span>
-                      <span className="font-bold text-white">{rec.qty}× {rec.item}</span>
+                      <span className="font-bold text-white">{rec.what}</span>
                     </div>
                     <div className="flex justify-between text-xs">
                       <span className="text-zinc-400">Outstanding</span>
-                      <span className="font-black text-red-400">{formatCurrency(rec.total - rec.paidAmount)}</span>
+                      <span className="font-black text-red-400">{formatCurrency(rec.due)}</span>
                     </div>
                   </div>
                   <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider">Payment Amount</label>
                   <input type="number" value={payAmount} onChange={e => setPayAmount(e.target.value)}
-                    className="w-full h-12 bg-zinc-950 border border-white/5 text-white text-sm px-4 rounded-xl focus:border-emerald-500 outline-none font-bold mt-2" autoFocus />
+                    className="w-full h-12 bg-zinc-950 border border-white/5 text-white text-sm px-4 rounded-xl focus:border-emerald-500 outline-none font-bold mt-2 mb-3" autoFocus />
+                  <DebtMethodPicker value={payMethod} onChange={setPayMethod} />
                   <button onClick={handlePay} disabled={savingCredit}
                     className="mt-4 w-full h-11 bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase tracking-widest rounded-xl text-xs transition-all active:scale-95 cursor-pointer disabled:opacity-60">
                     {savingCredit ? 'Saving\u2026' : 'Confirm Payment'}

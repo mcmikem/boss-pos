@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { confirmDialog } from './Dialog';
+import { formatDate, formatDateTime } from '../utils/dates';
 
 export interface AdminShop {
   id: string;
@@ -235,9 +236,9 @@ function ShopActions({ shop, token, onDone }: { shop: AdminShop; token: string; 
       <div className="flex items-center gap-2">
         <select value={plan} onChange={e => setPlan(e.target.value)}
           className="flex-1 h-10 bg-[#0A0A0A] border border-white/10 rounded-xl px-2 text-xs font-bold text-white outline-none focus:border-gold-brand">
-          <option value="starter">Starter</option>
-          <option value="growth">Growth</option>
-          <option value="scale">Scale</option>
+          <option value="basic">Basic</option>
+          <option value="monthly">Monthly</option>
+          <option value="yearly">Yearly</option>
         </select>
         <button disabled={busy} onClick={() => run(() => planApi.mutate(shop.id, plan), `Plan → ${plan}`)}
           className="h-10 px-4 bg-gold-brand text-black rounded-xl text-[11px] font-black uppercase disabled:opacity-40 cursor-pointer">
@@ -320,7 +321,7 @@ function BillingQueue({ token }: { token: string }) {
                     <span className="ml-2 text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400">{METHOD_LABEL[c.method] || c.method}</span>
                   </p>
                   <p className="text-[10px] text-zinc-500 font-bold uppercase truncate">
-                    {c.shop_name || c.tenant_id} • {c.created_at ? new Date(c.created_at).toLocaleDateString() : ''}{c.created_by_name ? ` • by ${c.created_by_name}` : ''}
+                    {c.shop_name || c.tenant_id} • {c.created_at ? formatDate(c.created_at) : ''}{c.created_by_name ? ` • by ${c.created_by_name}` : ''}
                   </p>
                   {c.reference && <p className="text-[11px] text-zinc-400 truncate">Ref: {c.reference}</p>}
                   {c.note && <p className="text-[11px] text-zinc-500 truncate">{c.note}</p>}
@@ -545,7 +546,7 @@ function ShopConsole({ token }: { token: string }) {
           <p className="text-[11px] font-black text-amber-300 uppercase tracking-wider">Backup is stale</p>
           <p className="text-[11px] text-amber-200/80 font-bold mt-0.5">
             {overview.lastBackupAt
-              ? `Server snapshot is ${overview.backupAgeHours}h old (${new Date(overview.lastBackupAt).toLocaleString()}).`
+              ? `Server snapshot is ${overview.backupAgeHours}h old (${formatDateTime(overview.lastBackupAt)}).`
               : 'No server snapshot has ever been taken for this shop.'}
             {' '}Take one from the shop's Settings → Data → “Back up to server now”, and check the weekly off-site job.
           </p>

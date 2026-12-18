@@ -9,6 +9,10 @@ export interface CheckoutDraft {
   version: 1;
   paymentMethod: CheckoutPaymentMethod;
   customerName: string;
+  /** Optional so drafts saved by an older version still load. */
+  customerPhone?: string;
+  creditDue?: string;
+  paymentReference?: string;
   discount: string;
   discountType: 'fixed' | 'percent';
   customCashReceived: string;
@@ -84,6 +88,9 @@ function normalizeFields(value: unknown): CheckoutFields {
   return {
     paymentMethod: METHODS.includes(method) ? method : 'Cash',
     customerName: text(source.customerName),
+    ...(source.customerPhone ? { customerPhone: text(source.customerPhone, 20) } : {}),
+    ...(source.creditDue ? { creditDue: text(source.creditDue, 10) } : {}),
+    ...(source.paymentReference ? { paymentReference: text(source.paymentReference, 40) } : {}),
     discount: text(source.discount, 40),
     discountType: source.discountType === 'percent' ? 'percent' : 'fixed',
     customCashReceived: text(source.customCashReceived, 40),

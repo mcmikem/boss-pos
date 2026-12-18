@@ -1,0 +1,270 @@
+// Sign-up, log in and the pay screen, for a server that holds many shops.
+// A single-shop install passes straight through to the till.
+import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { getAuthToken, setAuthToken, setStaffToken } from '../api';
+import { PAYMENT_EVENT, accessUntil, rememberAccessUntil, saveShop, shopId } from '../utils/shopAccount';
+import { clearShopData } from '../utils/shopData';
+import { FRESH_KEY } from '../utils/freshSignIn';
+import { askWelcome } from './Welcome';
+
+const MODE_KEY = 'boss_pos_signup';
+const BUSINESSES = [
+  ['chapati', '🫓', 'Chapati / rolex'], ['eatery', '☕', 'Snacks / eatery'], ['restaurant', '🍲', 'Restaurant'],
+  ['shop', '🛒', 'Shop'], ['stationery', '🖨️', 'Stationery / print'], ['tailor', '🧵', 'Tailor'], ['salon', '💈', 'Salon / barber'], ['repair', '🔧', 'Repairs'],
+];
+
+interface Status {
+  shopName: string; accessUntil: string; month: number; year: number;
+  payTo: { momoNumber: string; momoName: string; bank: string; notes: string };
+  pending: { amount: number; reference: string } | null;
+}
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/account/${path}`, body
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : undefined);
+  } catch {
+    throw new Error('No internet. Connect and try again.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.');
+  return data as T;
+}
+
+const ugx = (n: number) => `USh ${n.toLocaleString('en-UG')}`;
+const field = 'w-full h-12 rounded-xl bg-[#0A0A0A] border border-white/10 px-3 text-base text-white outline-none focus:border-gold-brand';
+const primary = 'w-full h-12 rounded-xl bg-gold-brand text-black text-sm font-black uppercase tracking-wider disabled:opacity-50';
+const quiet = 'w-full h-11 text-xs font-bold text-zinc-400 underline underline-offset-4';
+
+function Page({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <main className="fixed inset-0 z-[200] overflow-y-auto bg-[#0A0A0A] px-4 py-8">
+      <div className="mx-auto w-full max-w-sm space-y-3">
+        <p className="text-gold-brand text-xs font-black uppercase tracking-[0.3em] text-center">Boss POS</p>
+        <h1 className="text-xl font-black text-white text-center">{title}</h1>
+        {children}
+      </div>
+    </main>
+  );
+}
+
+function SignIn() {
+  const [signingUp, setSigningUp] = useState(true);
+  const [form, setForm] = useState({ phone: '', password: '', shopName: '', business: '', pin: '' });
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const session = await call<{ shop: string; token: string; accessUntil: string }>(signingUp ? 'signup' : 'login', form);
+      await clearShopData();
+      saveShop(session.shop);
+      setAuthToken(session.token);
+      rememberAccessUntil(session.accessUntil);
+      if (signingUp) {
+        // They chose this PIN a moment ago: do not ask for it again.
+        await keepSignedIn(form.pin);
+        askWelcome();
+        // A stand sells a few things fast: start it in one-tap mode (Settings turns it off).
+        if (form.business === 'chapati') localStorage.setItem('boss_pos_simple_till', '1');
+      }
+      window.location.replace('/');
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  if (signingUp && !form.business) {
+    return (
+      <Page title="What is your business?">
+        <p className="text-sm text-zinc-400 text-center">Free for 7 days</p>
+        <div className="grid grid-cols-2 gap-3">
+          {BUSINESSES.map(([value, icon, label]) => (
+            <button key={value} onClick={() => set('business')(value)}
+              className="h-24 rounded-2xl border border-white/10 bg-[#111] flex flex-col items-center justify-center gap-1 active:border-gold-brand">
+              <span aria-hidden="true" className="text-3xl">{icon}</span>
+              <span className="text-sm font-bold text-white">{label}</span>
+            </button>
+          ))}
+        </div>
+        <button className={quiet} onClick={() => setSigningUp(false)}>I already have an account</button>
+      </Page>
+    );
+  }
+
+  const label = 'block text-sm font-bold text-zinc-300 mb-1';
+  return (
+    <Page title={signingUp ? 'Create your shop' : 'Log in'}>
+      <form onSubmit={submit} className="space-y-3">
+        {signingUp && (
+          <label className="block"><span className={label}>Business name</span>
+            <input className={field} aria-label="Business name" value={form.shopName} onChange={(e) => set('shopName')(e.target.value)} maxLength={60} required />
+          </label>
+        )}
+        <label className="block"><span className={label}>Phone number</span>
+          <input className={field} aria-label="Phone number" placeholder="07…" type="tel" autoComplete="username" value={form.phone} onChange={(e) => set('phone')(e.target.value)} required />
+        </label>
+        <label className="block"><span className={label}>Password{signingUp && ' (6 letters or numbers)'}</span>
+          <span className="flex gap-2">
+            <input className={field} aria-label="Password" type={show ? 'text' : 'password'} autoComplete={signingUp ? 'new-password' : 'current-password'} value={form.password} onChange={(e) => set('password')(e.target.value)} required />
+            <button type="button" onClick={() => setShow(!show)} className="h-12 px-3 rounded-xl border border-white/10 text-xs font-bold text-zinc-300">{show ? 'Hide' : 'Show'}</button>
+          </span>
+        </label>
+        {signingUp && (
+          <label className="block"><span className={label}>PIN to open the till (4 numbers)</span>
+            <input className={field} aria-label="4-digit till PIN" inputMode="numeric" autoComplete="off" maxLength={4} pattern="\d{4}" value={form.pin} onChange={(e) => set('pin')(e.target.value.replace(/\D/g, ''))} required />
+          </label>
+        )}
+        {error && <p role="alert" className="text-sm text-rose-400">{error}</p>}
+        <button className={primary} disabled={busy}>{busy ? 'Please wait…' : signingUp ? 'Start free' : 'Log in'}</button>
+      </form>
+      <button className={quiet} onClick={() => { setError(''); if (signingUp) set('business')(''); else setSigningUp(true); }}>
+        {signingUp ? 'Back' : 'New here? Start free'}
+      </button>
+    </Page>
+  );
+}
+
+/** Signs the new owner in with the PIN they just chose. Failing only means the lock screen asks for it. */
+async function keepSignedIn(pin: string): Promise<void> {
+  try {
+    const res = await fetch('/api/staff/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
+    const person = await res.json();
+    if (res.ok && person.token) sessionStorage.setItem(FRESH_KEY, JSON.stringify({ id: person.id, name: person.name, role: person.role, token: person.token }));
+  } catch {}
+}
+
+function Pay({ status, lapsed, onClose, onChecked }: { status: Status | null; lapsed: boolean; onClose: () => void; onChecked: () => Promise<void> }) {
+  const [plan, setPlan] = useState<'month' | 'year'>('month');
+  const [reference, setReference] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setMessage('');
+    try { await work(); } catch (err) { setMessage((err as Error).message); }
+    setBusy(false);
+  };
+  const logOut = () => run(async () => {
+    if (!(await logOutOfShop())) setMessage('Some sales have not been sent yet. Pay and connect to the internet first, so they are not lost.');
+  });
+
+  return (
+    <Page title={lapsed ? 'Your time has ended' : 'Pay for Boss POS'}>
+      <p className="text-sm text-zinc-400 text-center">
+        {lapsed ? 'Your records are safe. Pay to open the till again.' : 'Time you pay for is added after the days you still have.'}
+      </p>
+      {!status ? (
+        <p className="text-sm text-zinc-400 text-center">Connect to the internet to see how to pay.</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Plan">
+            {(['month', 'year'] as const).map((key) => (
+              <button key={key} aria-pressed={plan === key} onClick={() => setPlan(key)}
+                className={`rounded-xl border p-3 text-center ${plan === key ? 'border-gold-brand bg-gold-brand/10' : 'border-white/10'}`}>
+                <span className="block text-base font-black text-white">{ugx(status[key])}</span>
+                <span className="block text-xs text-zinc-400">per {key}</span>
+              </button>
+            ))}
+          </div>
+          <div className="rounded-xl border border-white/10 p-3 text-sm text-zinc-300">
+            {status.payTo.momoNumber ? (
+              <p>Send <b className="text-white">{ugx(status[plan])}</b> by mobile money to <b className="text-white">{status.payTo.momoNumber}</b>{status.payTo.momoName && ` (${status.payTo.momoName})`}.</p>
+            ) : (
+              <p>Contact us on WhatsApp <a className="underline text-white" href="https://wa.me/256727790003">0727 790003</a> to pay.</p>
+            )}
+            {status.payTo.notes && <p className="mt-1 text-zinc-400">{status.payTo.notes}</p>}
+          </div>
+          {status.pending ? (
+            <p className="text-sm text-amber-300 text-center">We are checking your payment {status.pending.reference}. The till opens when it is confirmed.</p>
+          ) : (
+            <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void run(async () => { await call('claim', { amount: status[plan], reference }); setReference(''); await onChecked(); }); }}>
+              <input className={field} placeholder="Transaction ID from your message" aria-label="Transaction ID" value={reference} onChange={(e) => setReference(e.target.value)} required />
+              <button className={primary} disabled={busy}>I have paid</button>
+            </form>
+          )}
+          <button className={quiet} disabled={busy} onClick={() => void run(onChecked)}>Check again</button>
+        </>
+      )}
+      {message && <p role="alert" className="text-sm text-rose-400 text-center">{message}</p>}
+      {!lapsed && <button className={quiet} onClick={onClose}>Back to the till</button>}
+      <button className={quiet} disabled={busy} onClick={() => void logOut()}>Log out of this shop</button>
+    </Page>
+  );
+}
+
+/** Forgets the shop on this phone. Refuses while sales are still waiting to be sent. */
+export async function logOutOfShop(): Promise<boolean> {
+  const { outboxCountAsync } = await import('../api');
+  if (await outboxCountAsync()) return false;
+  await clearShopData();
+  saveShop('');
+  setAuthToken(null);
+  setStaffToken(null);
+  window.location.replace('/');
+  return true;
+}
+
+export default function AccountGate({ children }: { children: ReactNode }) {
+  // A till that is already signed in on a single-shop install never waits.
+  const known = () => (shopId() || getAuthToken() || localStorage.getItem(MODE_KEY) === 'off' ? 'app' : 'checking');
+  const [mode, setMode] = useState<'checking' | 'app' | 'auth'>(known);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [until, setUntil] = useState(accessUntil);
+  const [paying, setPaying] = useState(false);
+
+  // Set while the shop waits on a payment, so only that wait closes the screen:
+  // someone paying early keeps it open.
+  const waiting = useRef(false);
+
+  const refresh = useCallback(async () => {
+    const next = await call<Status>('status');
+    setStatus(next);
+    rememberAccessUntil(next.accessUntil);
+    setUntil(Date.parse(next.accessUntil));
+    const blocked = Date.parse(next.accessUntil) <= Date.now() || !!next.pending;
+    if (waiting.current && !blocked) setPaying(false);
+    waiting.current = blocked;
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'checking') return;
+    call<{ enabled: boolean }>('config')
+      .then(({ enabled }) => {
+        if (!enabled) localStorage.setItem(MODE_KEY, 'off');
+        setMode(enabled ? 'auth' : 'app');
+      })
+      .catch(() => setMode('app'));
+  }, [mode]);
+
+  useEffect(() => {
+    if (!shopId()) return;
+    const open = () => { setPaying(true); void refresh().catch(() => {}); };
+    const check = () => { void refresh().catch(() => {}); };
+    check();
+    window.addEventListener(PAYMENT_EVENT, open);
+    window.addEventListener('focus', check);
+    const timer = window.setInterval(check, 5 * 60_000);
+    return () => {
+      window.removeEventListener(PAYMENT_EVENT, open);
+      window.removeEventListener('focus', check);
+      window.clearInterval(timer);
+    };
+  }, [refresh]);
+
+  if (mode === 'checking') return <Page title="Opening…">{null}</Page>;
+  if (mode === 'auth') return <SignIn />;
+  // Checked against the saved date too, so switching off the internet does not
+  // keep an ended shop selling.
+  const lapsed = !!shopId() && until > 0 && Date.now() > until;
+  if (lapsed || paying) return <Pay status={status} lapsed={lapsed} onClose={() => setPaying(false)} onChecked={refresh} />;
+  return <>{children}</>;
+}

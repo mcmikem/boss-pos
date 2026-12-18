@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { X, ShieldCheck, Wallet, TrendingUp } from 'lucide-react';
 import type { MomoTransfer } from '../types';
 import type { HandoverSummary } from '../api';
+import { formatDateTime } from '../utils/dates';
 
 interface HandoverPromptProps {
   pending: MomoTransfer[];
@@ -79,7 +80,7 @@ export default function HandoverPrompt({
           </p>
           <p className="text-[11px] text-zinc-500 font-bold uppercase mt-1">
             {current.category} · sent by {current.sentBy || 'the till'}
-            {current.createdAt ? ` · ${new Date(current.createdAt).toLocaleString()}` : ''}
+            {current.createdAt ? ` · ${formatDateTime(current.createdAt)}` : ''}
           </p>
           {current.comment && (
             <p className="text-[11px] text-zinc-400 mt-2 leading-snug">{current.comment}</p>

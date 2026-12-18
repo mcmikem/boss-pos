@@ -29,6 +29,7 @@ interface MorningProductionProps {
   onAddExpense?: (e: Expense) => void | boolean | Promise<void | boolean>;
   onUpdateProduct?: (p: Product) => void | boolean | Promise<void | boolean>;
   formatCurrency: (val: number) => string;
+  hideProfit?: boolean;
   triggerToast: (msg: string, type: 'success' | 'error' | 'info') => void;
   // Which kitchen this is. Eatery sees Eatery items, Drinks sees Drinks —
   // depot sodas never borrow Eatery details again.
@@ -59,7 +60,7 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 export default function MorningProduction({
   products, productionRegisters, sales = [], wastageLogs = [], onAddProduction, onDeleteProduction,
-  onAddExpense, onUpdateProduct, formatCurrency, triggerToast,
+  onAddExpense, onUpdateProduct, formatCurrency, triggerToast, hideProfit,
   category, availableBudget, onRequestTopUp, plannedLines = [],
 }: MorningProductionProps) {
   const inScope = (cat: string) => !category || cat === category;
@@ -600,17 +601,17 @@ export default function MorningProduction({
         {/* The one number this screen exists to answer: what the batch will make
             if it all sells, after the ingredients actually paid for. */}
         <div className="boss-card p-3 space-y-3">
-          <MoneyHero
+          {!hideProfit && <MoneyHero
             label="Profit if all sold"
             value={formatCurrency(batchProfit)}
             tone={batchProfit > 0 ? 'emerald' : batchProfit < 0 ? 'rose' : 'zinc'}
             sub={batchQtyNum > 0 ? `${batchQtyNum} × ${formatCurrency(selectedProduct?.price || 0)} selling price` : 'Enter the number made'}
-          />
+          />}
           <div className="grid grid-cols-2 gap-3">
             <MoneyStat label="Ingredients" value={formatCurrency(formSpend)} tone={formSpend > 0 ? 'amber' : 'zinc'}
               sub={recipePath ? 'bought × paid' : 'from what you enter'} />
             <MoneyStat label="Sells for" value={formatCurrency(batchRevenue)} tone="white"
-              sub={batchRevenue > 0 ? `${batchMargin}% margin` : 'no selling price set'} />
+              sub={hideProfit ? undefined : batchRevenue > 0 ? `${batchMargin}% margin` : 'no selling price set'} />
           </div>
         </div>
 

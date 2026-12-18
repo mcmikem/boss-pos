@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { ArrowRightLeft, X } from 'lucide-react';
 import { CashTransfer } from '../types';
 import { cashTransferApi } from '../api';
+import { formatDate } from '../utils/dates';
 
 interface CashTransferModalProps {
   isOpen: boolean;
@@ -178,7 +179,7 @@ export default function CashTransferModal({ isOpen, onClose, formatCurrency, tri
                               <span className="text-[10px] text-zinc-500">from {t.fromCategory}</span>
                             </div>
                             <p className="text-[10px] text-zinc-500 mt-0.5 truncate">
-                              {t.reason} • {new Date(t.createdAt).toLocaleDateString()}
+                              {t.reason} • {formatDate(t.createdAt)}
                             </p>
                           </div>
                           <button onClick={() => handleSettleTransfer(t.id)}

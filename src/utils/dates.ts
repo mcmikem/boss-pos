@@ -36,6 +36,35 @@ export function shiftDayKey(dayKey: string, days: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+// How dates are SHOWN. Ugandan shops write day first. toLocaleString() followed
+// the phone's own language, so the same sale read 9/26/2026 on one phone and
+// 26/09/2026 on another, and 3/4 could be March or April.
+function toDate(ts: string | number | Date | undefined | null): Date | null {
+  if (ts == null || ts === '') return null;
+  // A bare date is a calendar day, not midnight in London.
+  const m = typeof ts === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(ts) : null;
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(ts);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/** 26/09/2026 */
+export function formatDate(ts: string | number | Date | undefined | null): string {
+  const d = toDate(ts);
+  return d ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}` : '';
+}
+
+/** 14:05 */
+export function formatTime(ts: string | number | Date | undefined | null): string {
+  const d = toDate(ts);
+  return d ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : '';
+}
+
+/** 26/09/2026 14:05 */
+export function formatDateTime(ts: string | number | Date | undefined | null): string {
+  const d = toDate(ts);
+  return d ? `${formatDate(d)} ${formatTime(d)}` : '';
+}
+
 // Whole days from today until a YYYY-MM-DD expiry date. Negative = expired,
 // 0 = expires today. NaN-safe: unparseable dates return null (no alert).
 export function daysUntilExpiry(expiryDate: string | undefined | null, todayKey?: string): number | null {

@@ -19,7 +19,7 @@ import { restockQtyFor, buildRestockMessage, supplierTelUrl, supplierWhatsAppUrl
 import { serviceCategoryOf } from '../utils/serviceCategories';
 import { splitLegs } from '../utils/serviceSale';
 import { downloadBlob } from '../utils/download';
-import { localDayKey, localMonthKey, todayLocalKey } from '../utils/dates';
+import { localDayKey, localMonthKey, todayLocalKey, formatDate, formatTime } from '../utils/dates';
 import { isLiveSale } from '../utils/saleStatus';
 import { LABELS, MoneyHero } from './Design';
 import SalesLedger from './SalesLedger';
@@ -49,6 +49,7 @@ interface AnalyticsProps {
   onPayCredit: (saleId: string, amount: number) => void;
   creditEats?: CreditEat[];
   onPayCreditEat?: (id: string, amount: number) => void | boolean | Promise<void | boolean>;
+  phoneFor?: (name: string) => string | undefined;
   momoTransfers?: MomoTransfer[];
   customers?: CustomerProfile[];
   onSaveCustomer?: (c: CustomerProfile) => void | boolean | Promise<void | boolean>;
@@ -85,6 +86,7 @@ export default function Analytics({
   onPayCredit,
   creditEats = [],
   onPayCreditEat,
+  phoneFor,
   momoTransfers = [],
   customers = [],
   onSaveCustomer,
@@ -704,11 +706,11 @@ const colorsMap: { [key: string]: string } = {
             <button onClick={async () => {
               const salesCsv = [
                 ['Order', 'Date', 'Payment', 'Items', 'Total', 'Customer'].join(','),
-                ...filteredSales.map(s => `"${s.orderNumber}","${new Date(s.timestamp).toLocaleDateString()}","${s.paymentMethod}",${s.items.reduce((a,i) => a + i.qty, 0)},${s.total},"${s.customerName || ''}"`),
+                ...filteredSales.map(s => `"${s.orderNumber}","${formatDate(s.timestamp)}","${s.paymentMethod}",${s.items.reduce((a,i) => a + i.qty, 0)},${s.total},"${s.customerName || ''}"`),
               ].join('\n');
               const expensesCsv = [
                 ['Date', 'Description', 'Category', 'Amount'].join(','),
-                ...filteredExpenses.map(e => `"${new Date(e.timestamp).toLocaleDateString()}","${e.description}","${e.category}",${e.amount}`),
+                ...filteredExpenses.map(e => `"${formatDate(e.timestamp)}","${e.description}","${e.category}",${e.amount}`),
               ].join('\n');
               const blob = new Blob([salesCsv + '\n\nEXPENSES\n' + expensesCsv], { type: 'text/csv' });
               const filename = `reports-${new Date().toISOString().split('T')[0]}.csv`;
@@ -1036,6 +1038,7 @@ const colorsMap: { [key: string]: string } = {
           {/* Credits Ledger — includes till credit sales AND Ababanjibwa Sente book */}
           <div className="lg:col-span-1">
             <CreditsLedger 
+              phoneFor={phoneFor}
               sales={sales}
               creditPayments={creditPayments}
               creditEats={creditEats}
@@ -1219,7 +1222,7 @@ const colorsMap: { [key: string]: string } = {
                                       <p className="text-xs font-bold text-white uppercase truncate">{sale.orderNumber}</p>
                                       <p className="text-[10px] text-gold-light font-bold truncate">{itemSummary(sale.items)}</p>
                                       <p className="text-[10px] text-zinc-500 font-bold uppercase">
-                                        {new Date(sale.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                        {formatTime(sale.timestamp)}
                                         {sale.paymentMethod ? ` • ${sale.paymentMethod}` : ''}
                                         {` • ${sale.staffName ? sale.staffName : 'unattributed'}`}
                                         {saleCategories(sale) ? ` • ${saleCategories(sale)}` : ''}
@@ -1464,7 +1467,7 @@ const colorsMap: { [key: string]: string } = {
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-white uppercase truncate">{exp.description}</p>
-                      <p className="text-xs text-zinc-500 font-bold mt-0.5 uppercase truncate">{exp.category} • {new Date(exp.timestamp).toLocaleDateString()}</p>
+                      <p className="text-xs text-zinc-500 font-bold mt-0.5 uppercase truncate">{exp.category} • {formatDate(exp.timestamp)}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">

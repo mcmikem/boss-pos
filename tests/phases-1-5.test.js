@@ -433,7 +433,7 @@ test('fresh receipts close by themselves; reprints stay open', () => {
   assert.match(modal, /autoCloseMs\?: number/);
   // A stray thumb on the receipt used to pin it open permanently, with nothing
   // saying why. It now takes a deliberate drag and says so, and how long.
-  assert.match(modal, /Closes on its own in 3s · drag to keep it open/);
+  assert.match(modal, /Closes by itself\. Touch the receipt to keep it open\./);
   assert.match(modal, /onPointerDown=\{\(e\) => \{ downAt\.current/);
   assert.equal(/onPointerDown=\{cancelAutoClose\}/.test(modal), false);
   assert.match(sales, /receiptFresh/);

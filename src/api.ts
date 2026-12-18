@@ -1,4 +1,5 @@
-import { Product, Supplier, SupplierPrice, StaffMember, Sale, Expense, ExpenseItem, StoreSettings, CreditPayment, TailoringOrder, DesignOrder, Booking, RepairJob, CashTransfer, CreditEat, ProductionRegister, WastageLog, MomoTransfer, Quote, type CloseSummary, type ProductionPlanRecord } from './types';
+import { Product, Supplier, SupplierPrice, StaffMember, Sale, Expense, ExpenseItem, StoreSettings, CreditPayment, TailoringOrder, DesignOrder, Booking, RepairJob, CashTransfer, CreditEat, ProductionRegister, WastageLog, MomoTransfer, Quote, type CloseSummary, type ProductionPlanRecord, type SaleItem } from './types';
+import type { OpenBill } from './utils/openBills';
 export type { CloseSummary, ProductionPlanRecord };
 
 export const productionPlanApi = {
@@ -92,6 +93,11 @@ const CONTROL_PATHS = new Set([
   '/api/backups/run',
   '/api/backups/data',
   '/api/backups/latest',
+  // Table bills are shared state: a queued or cached copy would be wrong on
+  // the other phones, so these need the server or fail out loud.
+  '/api/bills',
+  '/api/bills/take',
+  '/api/bills/discard',
 ]);
 const CONTROL_OFFLINE_MESSAGE = 'You are offline — backups and restores need a connection. Nothing was queued.';
 const CONTROL_UNREACHABLE_MESSAGE = 'Could not reach the server — nothing was queued. Check the connection and try again.';
@@ -788,7 +794,8 @@ export async function flushOutboxDetailed(): Promise<OutboxFlushReport> {
         }
         continue;
       }
-      if (res.status === 401) {
+      // 402: the shop's time ran out. Sales made offline wait until it is paid.
+      if (res.status === 401 || res.status === 402) {
         sawAuthFailure = true;
         if (!firstAuthPath) firstAuthPath = entry.path;
         await save(mark(entry, 'blocked_auth', 'Authentication required'));
@@ -1355,7 +1362,12 @@ async function api<T>(path: string, options?: RequestInit & { fresh?: boolean; s
       (err.status === 502 ||
         err.status === 503 ||
         err.status === 504 ||
-        (err.status === 500 && /temporarily unavailable|Database temporarily/i.test(err.message)));
+        (err.status === 500 && /temporarily unavailable|Database temporarily/i.test(err.message)) ||
+        // A sale is different from every other write: the customer has paid and
+        // is leaving. Any server fault keeps it on the phone and retries. The
+        // sale id makes the replay safe, and a sale the server keeps refusing
+        // lands in sync review instead of disappearing.
+        (err.status >= 500 && path === '/api/sales' && options?.method === 'POST'));
     if (!navigator.onLine || err instanceof TypeError || isTransientApiError) {
       if (writeMeta) writeMeta.status = 'queued';
       await enqueue(path, options?.method || 'POST', body);
@@ -1635,6 +1647,14 @@ export const quoteApi = {
   remove: (id: string) => api<{ success: boolean }>(`/api/quotes/${id}`, { method: 'DELETE' }),
 };
 
+export const billApi = {
+  list: (branch: string) => api<OpenBill[]>(`/api/bills?branch=${encodeURIComponent(branch)}`, { fresh: true }),
+  save: (bill: { name: string; items: SaleItem[]; customerName?: string; branch?: string; staffName?: string; writeId: string }) =>
+    api<OpenBill>('/api/bills', { method: 'POST', body: JSON.stringify(bill) }),
+  take: (id: string, writeId: string) => api<OpenBill>('/api/bills/take', { method: 'POST', body: JSON.stringify({ id, writeId }) }),
+  discard: (id: string, writeId: string) => api<OpenBill>('/api/bills/discard', { method: 'POST', body: JSON.stringify({ id, writeId }) }),
+};
+
 export const customerApi = {
   list: () => api<CustomerProfile[]>('/api/customers'),
   create: (c: CustomerProfile) => api<CustomerProfile>('/api/customers', { method: 'POST', body: JSON.stringify(withWriteId(c)) }),
@@ -1652,9 +1672,9 @@ export const creditEatApi = {
   // must not be mistaken for the first one repeated. Without it the server
   // fell back to a fixed key per record and swallowed every payment after the
   // first -- the money was taken and the book never moved.
-  pay: (id: string, amount: number) => {
+  pay: (id: string, amount: number, paymentMethod: string = 'Cash') => {
     const meta: WriteMeta = { status: 'saved' };
-    return api<CreditEat>(`/api/credit-eats/${id}/pay`, { method: 'POST', body: JSON.stringify(withWriteId({ amount, paymentId: `cp-${newClientWriteId()}` })) }, meta)
+    return api<CreditEat>(`/api/credit-eats/${id}/pay`, { method: 'POST', body: JSON.stringify(withWriteId({ amount, paymentMethod, paymentId: `cp-${newClientWriteId()}` })) }, meta)
       .then((row) => ({ row, outcome: { status: meta.status } as WriteOutcome }));
   },
 };

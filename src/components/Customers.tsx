@@ -4,6 +4,7 @@ import { Users, Plus, X, Star, Bell, BellOff, MessageCircle, Trash2, Check, User
 import type { Sale, Product } from '../types';
 import { statsFor, customerWhatsAppUrl, type CustomerProfile } from '../utils/customers';
 import { confirmDialog } from './Dialog';
+import { formatDate } from '../utils/dates';
 
 interface CustomersProps {
   sales: Sale[];
@@ -175,7 +176,7 @@ export default function Customers({ sales, products, customers, onSaveCustomer, 
                 </p>
                 <p className="text-[10px] text-zinc-500 font-bold uppercase mt-0.5 truncate tabular-nums">
                   {stats.visits} visit{stats.visits !== 1 ? 's' : ''} • {formatCurrency(stats.totalSpent)}
-                  {stats.lastVisit ? ` • last ${new Date(stats.lastVisit).toLocaleDateString()}` : ' • never bought'}
+                  {stats.lastVisit ? ` • last ${formatDate(stats.lastVisit)}` : ' • never bought'}
                 </p>
               </button>
               <div className="flex items-center gap-1.5 shrink-0">

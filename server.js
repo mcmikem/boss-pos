@@ -10,7 +10,7 @@ const PORT = process.env.PORT || 3000;
 
 // In dev mode, only handle API — Vite serves the frontend
 if (process.env.API_ONLY) {
-  console.log(`\n  🏪 IMAC API server on port ${PORT}\n`);
+  console.log(`\n  🏪 BOSS POS API server on port ${PORT}\n`);
 } else {
   app.use(express.static(join(__dirname, 'dist')));
   app.get('*', (req, res) => {
@@ -19,7 +19,7 @@ if (process.env.API_ONLY) {
 }
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  🏪 IMAC POS is LIVE at:`);
+  console.log(`\n  🏪 BOSS POS is LIVE at:`);
   console.log(`  ➜  Local:   http://localhost:${PORT}/`);
   console.log(`  ➜  Network: http://192.168.1.3:${PORT}/`);
   console.log(`  ➜  Any device on same WiFi can access the Network URL\n`);

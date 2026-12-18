@@ -338,7 +338,7 @@ test('a refused credit keeps what the cashier typed', () => {
   // Both credit writes report the server's answer, and the form only clears on
   // success. This is money the shop is owed: re-typing it is how debts get lost.
   assert.match(register, /saved = await onAddCreditEat\(\{/);
-  assert.match(register, /saved = await onPayCreditEat\(payId, amt\)/);
+  assert.match(register, /await onPayCreditEat\(rec\.id, amt, payMethod\)/);
   const add = register.match(/const handleSubmitCredit = async \(\) => \{[\s\S]*?\n  \};/)?.[0] || '';
   assert.match(add, /if \(saved === false\) return;/);
   assert.ok(add.indexOf('if (saved === false) return;') < add.indexOf("setCreditName('')"),
@@ -348,7 +348,7 @@ test('a refused credit keeps what the cashier typed', () => {
     'a refused payment must keep its amount on screen');
   // And the App side actually reports the refusal instead of swallowing it.
   assert.match(app, /const handleAddCreditEat = async \(newEat: CreditEat\): Promise<boolean>/);
-  assert.match(app, /const handlePayCreditEat = async \(id: string, amount: number\): Promise<boolean>/);
+  assert.match(app, /const handlePayCreditEat = async \(id: string, amount: number, paymentMethod: DebtPaymentMethod = 'Cash'\): Promise<boolean>/);
 });
 
 test('the credit book is named in Settings, not hardcoded in a screen', () => {
@@ -671,12 +671,12 @@ test('a phone-only change is labelled as one', () => {
 test('a refused credit payment in the ledger does not announce itself as recorded', () => {
   const ledger = read('src/components/CreditsLedger.tsx');
   const pay = ledger.match(/const handleRecordPayment = async \(\) => \{[\s\S]*?\n  \};/)?.[0] || '';
-  assert.match(pay, /const written = await onPayCreditEat\(record\.refId, amtNum\)/);
-  assert.match(pay, /const written = await onPayCredit\(record\.refId, amtNum\)/);
+  assert.match(pay, /const written = await onPayCreditEat\(record\.refId, amtNum, paymentMethod\)/);
+  assert.match(pay, /const written = await onPayCredit\(record\.refId, amtNum, paymentMethod\)/);
   // The amount the cashier typed may only be cleared once it is on the server.
   assert.ok(pay.indexOf('if (written === false) return;') < pay.indexOf("setPaymentAmount('')"),
     'a refused payment must keep its amount on screen');
-  assert.match(ledger, /onPayCreditEat\?: \(id: string, amount: number\) => void \| boolean/);
+  assert.match(ledger, /onPayCreditEat\?: \(id: string, amount: number, method\?: DebtPaymentMethod\) => void \| boolean/);
 });
 
 test('inventory and supplier writes wait for the server', () => {
@@ -977,7 +977,7 @@ test('a delete never says it deleted something the server kept', () => {
   // and the bulk paths were the ones left behind, and they are the ones that
   // move money: a money-out row, a loss, a production batch.
   assert.match(app, /const handleDeleteMomoTransfer = async \(id: string\): Promise<boolean>/);
-  assert.match(app, /const handlePayCredit = async \(saleId: string, amount: number\): Promise<boolean>/);
+  assert.match(app, /const handlePayCredit = async \(saleId: string, amount: number, paymentMethod: DebtPaymentMethod = 'Cash'\): Promise<boolean>/);
   assert.match(app, /const handleSaveCustomer = async \(c: CustomerProfile\): Promise<boolean>/);
   // The screens must ask the server, and must not announce before they do.
   assert.match(reg, /if \(\(await onDeleteMomoTransfer\(t\.id\)\) === false\) return;/);
@@ -1012,7 +1012,7 @@ test('nothing that costs money is one tap from gone', () => {
   // The add toast sat across the Cart button 150 times a day; the card carries
   // the count under her finger instead.
   assert.equal(/triggerToast\(`Added: \$\{product\.name\}`, 'success'\);\n  \};/.test(sales), false);
-  assert.match(read('src/components/Toast.tsx'), /fixed bottom-36/);
+  assert.match(read('src/components/Toast.tsx'), /fixed top-\[calc\(env\(safe-area-inset-top\)\+4rem\)\]/);
   // The keyboard came up over the grid on every tap of Sell.
   assert.match(sales, /window\.matchMedia\('\(pointer: coarse\)'\)\.matches/);
 });
@@ -1027,8 +1027,8 @@ test('the app says where it is, and never shows two different numbers as one', (
   // of five screens had no name at all.
   assert.match(app, /const SCREEN_TITLES: Record<string, \{ title: string; hint: string \}>/);
   assert.match(app, /SCREEN_TITLES\[activeTab\]/);
-  // Nine settings doors in a 320px strip show four of them; wide phones fit one row.
-  assert.match(app, /grid grid-cols-4 sm:grid-cols-9 gap-1\.5/);
+  // Every settings door is on screen at once, as tiles, never a strip that scrolls sideways.
+  assert.match(app, /grid grid-cols-3 gap-2/);
   assert.equal(/overflow-x-auto scrollbar-none">\s*\{SETTINGS_SECTIONS/.test(app), false);
   // A toast inherited the REMAINING time of the one before it, so a confirmation
   // could be gone in under a second, and a background sync report could replace
@@ -1069,6 +1069,9 @@ test('nothing at the till can look broken, vanish, or hang', () => {
   // cart is not empty.
   assert.match(sales, /const renderHeldStrip = \(\) =>/);
   assert.match(sales, /tap it under Held to sell it/);
+  // Table bills are shared, and only a manager may throw one away unpaid.
+  assert.match(sales, /billApi\.take\(/);
+  assert.match(read('api/index.js'), /app\.post\('\/api\/bills\/discard', requireManager/);
   // Re-locking used to throw away the screen, while the cart draft survived.
   assert.match(app, /localStorage\.getItem\('boss_pos_tab'\)/);
   assert.match(app, /localStorage\.setItem\('boss_pos_tab', activeTab\)/);
@@ -1481,7 +1484,7 @@ test('the till grid, the kitchen form and the header all stop hiding things', ()
   // 4. Unsynced work was an 8px digit with the word hidden on phones, next to
   //    an offline banner driven by navigator.onLine — which this codebase's own
   //    comment says lies on old devices. The queue is the truth.
-  assert.match(app, /\{pendingCount\} not saved/);
+  assert.match(app, /\{pendingCount\} waiting/);
   assert.equal(/\{pendingCount\}<span className="hidden sm:inline"> unsynced<\/span>/.test(app), false);
 });
 
@@ -1594,12 +1597,12 @@ test('a credit collection is never mistaken for the one before it', () => {
   // so the server fell back to a key that was the SAME for every collection on
   // a record. The first one saved; every later one matched it, was answered
   // "duplicate" with a 200, and was never written. Cash taken, book unmoved.
-  assert.match(api, /credit-eats\/\$\{id\}\/pay[\s\S]{0,320}withWriteId\(\{ amount, paymentId/);
+  assert.match(api, /credit-eats\/\$\{id\}\/pay[\s\S]{0,320}withWriteId\(\{ amount, paymentMethod, paymentId/);
   // And the server must never invent a constant key again.
   assert.equal(/`\$\{req\.params\.id\}:collection`/.test(server), false);
   assert.match(server, /collection:\$\{paymentId\}/);
   // Every other write already carried an id; this one was the exception.
-  assert.match(api, /pay: \(id: string, amount: number\)/);
+  assert.match(api, /pay: \(id: string, amount: number, paymentMethod: string = 'Cash'\)/);
 });
 
 test('the till can prove the credit book balances, not just claim it', () => {

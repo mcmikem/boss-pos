@@ -5,12 +5,20 @@ import './index.css';
 import ErrorBoundary from './components/ErrorBoundary.tsx';
 import {AdminDashboard} from './components/AdminDashboard.tsx';
 import {initSentry} from './utils/sentry.ts';
+import AccountGate from './components/AccountGate.tsx';
+import {listenForInstall} from './utils/install.ts';
+import {installShopFetch} from './utils/shopAccount.ts';
 
+installShopFetch();
+listenForInstall();
 initSentry();
 
 const root = createRoot(document.getElementById('root')!);
 
-const Root = window.location.pathname === '/admin' ? AdminDashboard : App;
+const isAdmin = window.location.pathname === '/admin';
+const Root = isAdmin
+  ? AdminDashboard
+  : () => <AccountGate><App /></AccountGate>;
 
 function MainTarget({ children }: { children: ReactNode }) {
   useEffect(() => {

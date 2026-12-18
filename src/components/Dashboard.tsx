@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import type { Sale, Expense, Product, StoreSettings, MomoTransfer } from '../types';
 import { t } from '../utils/i18n';
-import { localDayKey, todayLocalKey } from '../utils/dates';
+import { localDayKey, todayLocalKey, formatDate, formatDateTime, formatTime } from '../utils/dates';
+import { cashGiven } from '../utils/receipt';
 import { eateryDayClose } from '../utils/eateryClose';
 import { isLiveSale } from '../utils/saleStatus';
 import ReceiptModal from './ReceiptModal';
@@ -284,7 +285,7 @@ export default function Dashboard({
           id="kpi-momo-collected"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-yellow-400 bg-yellow-950/45 px-2 py-1 border border-yellow-800/30 rounded-lg uppercase tracking-wider truncate">MoMo Received</span>
+            <span className="text-xs font-bold text-yellow-400 bg-yellow-950/45 px-2 py-1 border border-yellow-800/30 rounded-lg uppercase tracking-wide leading-tight">MoMo Received</span>
             <Smartphone className="w-5 h-5 text-yellow-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
@@ -302,7 +303,7 @@ export default function Dashboard({
           id="kpi-credit-book"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-blue-400 bg-blue-950/40 px-2 py-1 border border-blue-800/30 rounded-lg uppercase tracking-wider truncate">Credit Given</span>
+            <span className="text-xs font-bold text-blue-400 bg-blue-950/40 px-2 py-1 border border-blue-800/30 rounded-lg uppercase tracking-wide leading-tight">Credit Given</span>
             <BookOpen className="w-5 h-5 text-blue-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
@@ -320,7 +321,7 @@ export default function Dashboard({
           id="kpi-magoba-profit"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-gold-brand bg-gold-brand/10 px-2 py-1 border border-gold-brand/20 rounded-lg uppercase tracking-wider truncate">Today's Profit</span>
+            <span className="text-xs font-bold text-gold-brand bg-gold-brand/10 px-2 py-1 border border-gold-brand/20 rounded-lg uppercase tracking-wide leading-tight">Today's Profit</span>
             <TrendingUp className="w-5 h-5 text-gold-brand shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
@@ -614,7 +615,7 @@ export default function Dashboard({
                       {sale.voided && <span className="text-[10px] font-bold bg-zinc-800 text-zinc-400 px-2 py-0.5 border border-zinc-700 rounded uppercase tracking-wider">Voided</span>}
                     </div>
                     <p className="text-xs text-zinc-500 font-bold mt-0.5">
-                      {new Date(sale.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • {sale.items.length} items{sale.customerName ? ` • ${sale.customerName}` : ''} • {sale.staffName ? sale.staffName : 'unattributed'}
+                      {formatTime(sale.timestamp)} • {sale.items.length} items{sale.customerName ? ` • ${sale.customerName}` : ''} • {sale.staffName ? sale.staffName : 'unattributed'}
                     </p>
                   </div>
                 </div>
@@ -650,8 +651,10 @@ export default function Dashboard({
               <div className="bg-black/45 border border-white/5 rounded-2xl p-4 font-mono text-xs text-zinc-300 space-y-3 shadow-inner relative">
                 <div className="text-center pb-2 border-b border-dashed border-zinc-800">
                   <p className="text-white font-bold uppercase tracking-widest text-sm font-display">{settings.shopName}</p>
-                  <p className="text-xs text-zinc-500 uppercase font-sans mt-0.5">Uganda • POS</p>
-                  <p className="text-xs text-zinc-600 mt-1 uppercase">{new Date(selectedSaleForModal.timestamp).toLocaleString()}</p>
+                  {(settings.shopLocation || settings.shopPhone) && (
+                    <p className="text-xs text-zinc-500 font-sans mt-0.5">{[settings.shopLocation, settings.shopPhone].filter(Boolean).join(' • ')}</p>
+                  )}
+                  <p className="text-xs text-zinc-600 mt-1 uppercase">{formatDateTime(selectedSaleForModal.timestamp)}</p>
                 </div>
 
                 <div className="space-y-1.5 py-1">
@@ -695,6 +698,18 @@ export default function Dashboard({
                   <span>PAYMENT:</span>
                   <span className="font-bold text-zinc-200">{paymentLabel(selectedSaleForModal)}</span>
                 </div>
+                {selectedSaleForModal.customerName && (
+                  <p className="text-xs text-zinc-400 font-sans">Customer: {selectedSaleForModal.customerName}</p>
+                )}
+                {cashGiven(selectedSaleForModal) && (
+                  <p className="text-xs text-zinc-400 font-sans">Cash given {formatCurrency(cashGiven(selectedSaleForModal)!.given)} • Change {formatCurrency(cashGiven(selectedSaleForModal)!.change)}</p>
+                )}
+                {selectedSaleForModal.paymentReference && (
+                  <p className="text-xs text-zinc-400 font-sans break-all">Transaction ID: {selectedSaleForModal.paymentReference}</p>
+                )}
+                {selectedSaleForModal.creditDue && (
+                  <p className="text-xs text-zinc-400 font-sans">Pay by {formatDate(selectedSaleForModal.creditDue)}</p>
+                )}
                 {settings.receiptFooter && (
                   <p className="text-center text-[11px] text-zinc-400 font-bold mt-2">{settings.receiptFooter}</p>
                 )}
@@ -702,12 +717,12 @@ export default function Dashboard({
 
             {selectedSaleForModal.refunded && (
               <div className="mt-3 bg-rose-950/25 border border-rose-800/30 rounded-xl py-2 text-center text-xs font-black text-rose-400 uppercase tracking-widest">
-                Refunded {selectedSaleForModal.refundedAt ? `• ${new Date(selectedSaleForModal.refundedAt).toLocaleDateString()}` : ''}
+                Refunded {selectedSaleForModal.refundedAt ? `• ${formatDate(selectedSaleForModal.refundedAt)}` : ''}
               </div>
             )}
             {selectedSaleForModal.voided && (
               <div className="mt-3 bg-zinc-900 border border-zinc-700 rounded-xl py-2 text-center text-xs font-black text-zinc-400 uppercase tracking-widest">
-                Deleted (voided){selectedSaleForModal.voidedAt ? ` • ${new Date(selectedSaleForModal.voidedAt).toLocaleDateString()}` : ''} — not counted anywhere
+                Deleted (voided){selectedSaleForModal.voidedAt ? ` • ${formatDate(selectedSaleForModal.voidedAt)}` : ''} — not counted anywhere
               </div>
             )}
 

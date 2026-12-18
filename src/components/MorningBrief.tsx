@@ -1,14 +1,15 @@
 // Boss morning briefing: one glance before the day starts — sold today vs
 // yesterday, who still owes (credit), what is running out, what hasn't
 // synced. Manager-only, every tile jumps to the screen that fixes it.
+import { PAYMENT_EVENT, accessUntil, daysLeft, shopId } from '../utils/shopAccount';
 import { useMemo, useState, useEffect } from 'react';
 import { bookingApi } from '../api';
 import type { Booking } from '../types';
 import { Sunrise, TrendingUp, TrendingDown, Users, PackageX, RefreshCw, AlertTriangle, ChevronDown, Wallet } from 'lucide-react';
-import type { Sale, CreditEat, Product, Expense, MomoTransfer } from '../types';
+import type { Sale, CreditEat, CreditPayment, Product, Expense, MomoTransfer } from '../types';
 import { getOpeningCapital, drawerExpensesByCategory, moneyOutByCategory, tenderByCategory, momoExpensesByCategory, openingPhoneFor, prevDayKey } from '../utils/cashflow';
 import { localDayKey, todayLocalKey } from '../utils/dates';
-import { revenueOnDay, outstandingCredit, lowStockCount, dayDelta, expiringCount } from '../utils/brief';
+import { revenueOnDay, totalOwedToShop, lowStockCount, dayDelta, expiringCount } from '../utils/brief';
 import { isLiveSale } from '../utils/saleStatus';
 import { stockoutLosses } from '../utils/stockout';
 
@@ -16,6 +17,7 @@ interface MorningBriefProps {
   sales: Sale[];
   products: Product[];
   creditEats: CreditEat[];
+  creditPayments?: CreditPayment[];
   pendingCount: number;
   lastSyncedAt?: number | null;
   formatCurrency: (val: number) => string;
@@ -40,7 +42,7 @@ function greeting(): string {
   return 'Good evening';
 }
 
-export default function MorningBrief({ sales, products, creditEats, pendingCount, lastSyncedAt = null, formatCurrency, onNavigate, onSync, dailyGoal, dailyGoalRevenue, expenses = [], momoTransfers = [], eodCapital, managerView = true, sellerName = '' }: MorningBriefProps) {
+export default function MorningBrief({ sales, products, creditEats, pendingCount, lastSyncedAt = null, formatCurrency, onNavigate, onSync, dailyGoal, dailyGoalRevenue, expenses = [], momoTransfers = [], eodCapital, managerView = true, sellerName = '', creditPayments = [] }: MorningBriefProps) {
   // Cashier shift card: greeting, MY sales today, handover, sync — the
   // worker's own work, never revenue/debts/drawer (manager-only numbers).
   const shift = useMemo(() => {
@@ -157,7 +159,8 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
     return {
       today: t,
       delta: dayDelta(t.revenue, y.revenue),
-      owed: outstandingCredit(creditEats),
+      owed: totalOwedToShop(creditEats, sales, creditPayments),
+      soldYesterday: y.count,
       low: lowStockCount(products),
       expiring: expiringCount(products, todayLocalKey()),
       stockout,
@@ -170,7 +173,7 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       closedDepts,
       deptCount: cats.size,
     };
-  }, [sales, products, creditEats, expenses, momoTransfers, eodCapital]);
+  }, [sales, products, creditEats, creditPayments, expenses, momoTransfers, eodCapital]);
 
   const tiles = [
     {
@@ -186,10 +189,10 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
     {
       label: 'Still owed',
       value: formatCurrency(brief.owed),
-      sub: brief.owed > 0 ? 'tap to collect' : 'books clear',
+      sub: brief.owed > 0 ? 'tap to collect' : 'nobody owes',
       detail: brief.owed > 0
-        ? `${formatCurrency(brief.owed)} is owed to the shop on the credit book. It is not money in the drawer until it is collected.`
-        : 'Nothing is outstanding on the credit book.',
+        ? `${formatCurrency(brief.owed)} is owed to the shop. It is not money in the drawer until it is collected.`
+        : 'Nobody owes the shop.',
       actLabel: 'Open the credit book',
       tone: brief.owed > 0 ? 'text-amber-300' : 'text-zinc-500',
       icon: <Users className="w-3.5 h-3.5 text-amber-400" />,
@@ -241,7 +244,7 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
 
   // Trial nudge: shop age from oldest sale (or first-seen on a fresh till).
   // Established shops (>14 days) never see this — they're paying or
-  // grandfathered. Trial is 3 days per the landing page.
+  // grandfathered. Trial is 7 days per the landing page.
   const trialAgeDays = useMemo(() => {
     let first = '';
     try {
@@ -290,11 +293,22 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       )}
       {!isShiftView && (
       <section className="boss-card p-4 rounded-2xl mb-4">
-      {trialAgeDays <= 14 && (
-        <div className={`rounded-xl border px-3 py-2.5 mb-3 flex items-center gap-2 ${trialAgeDays <= 3 ? 'bg-gold-brand/5 border-gold-brand/30' : 'bg-amber-950/25 border-amber-600/30'}`}>
+      {shopId() && daysLeft(accessUntil()) <= 3 && (
+        <div className="rounded-xl border border-gold-brand/30 bg-gold-brand/5 px-3 py-2.5 mb-3 flex items-center gap-2">
+          <span className="text-[10px] font-black uppercase tracking-wider flex-1 text-gold-brand">
+            {daysLeft(accessUntil())} day{daysLeft(accessUntil()) === 1 ? '' : 's'} left
+          </span>
+          <button onClick={() => window.dispatchEvent(new Event(PAYMENT_EVENT))}
+            className="h-8 px-3 bg-gold-brand text-black font-black text-[10px] rounded-lg uppercase tracking-wider shrink-0">
+            Pay
+          </button>
+        </div>
+      )}
+      {!shopId() && trialAgeDays <= 14 && (
+        <div className={`rounded-xl border px-3 py-2.5 mb-3 flex items-center gap-2 ${trialAgeDays <= 7 ? 'bg-gold-brand/5 border-gold-brand/30' : 'bg-amber-950/25 border-amber-600/30'}`}>
           <span className="text-[10px] font-black uppercase tracking-wider flex-1">
-            {trialAgeDays <= 3 ? (
-              <span className="text-gold-brand">Trial: {3 - trialAgeDays} day{3 - trialAgeDays !== 1 ? 's' : ''} left</span>
+            {trialAgeDays <= 7 ? (
+              <span className="text-gold-brand">Trial: {Math.max(0, 7 - trialAgeDays)} day{7 - trialAgeDays !== 1 ? 's' : ''} left</span>
             ) : (
               <span className="text-amber-300">Trial ended — stay open</span>
             )}
@@ -309,12 +323,15 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       <div className="flex items-center gap-2">
         <Sunrise className="w-4 h-4 text-gold-brand shrink-0" />
         <h3 className="text-xs font-black text-white uppercase tracking-widest font-display flex-1 min-w-0 truncate">
-          {greeting()} — today at a glance
+          {greeting()}
         </h3>
-        <span className={`text-[10px] font-black tabular-nums shrink-0 ${brief.closedDepts > 0 ? 'text-emerald-400' : 'text-zinc-600'}`}
-          title={brief.closedDepts > 0 ? 'Yesterday was closed' : 'Yesterday was never closed'}>
-          {brief.closedDepts > 0 ? `Yday ✓` : 'Yday open'}
-        </span>
+        {/* A shop that sold nothing yesterday had nothing to close. */}
+        {brief.soldYesterday > 0 && (
+          <span className={`text-[11px] font-black shrink-0 ${brief.closedDepts > 0 ? 'text-emerald-400' : 'text-amber-300'}`}
+            title={brief.closedDepts > 0 ? 'Yesterday was closed' : 'Yesterday was never closed'}>
+            {brief.closedDepts > 0 ? 'Yesterday closed ✓' : 'Close yesterday'}
+          </span>
+        )}
         {collapsed && (
           <span className="text-[10px] font-black text-gold-brand tabular-nums shrink-0">{formatCurrency(brief.today.revenue)}</span>
         )}

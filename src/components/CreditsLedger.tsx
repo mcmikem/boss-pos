@@ -1,19 +1,37 @@
 import { useState, useMemo } from 'react';
 import type { Sale, CreditPayment, CreditEat } from '../types';
 import { X, Check, AlertCircle } from 'lucide-react';
-import { isLiveSale } from '../utils/saleStatus';
+import { openCreditSales, DEBT_PAYMENT_METHODS, type DebtPaymentMethod } from '../utils/creditSales';
+import { formatDate } from '../utils/dates';
+import { supplierWhatsAppUrl } from '../utils/suppliers';
 
 interface CreditsLedgerProps {
+  phoneFor?: (name: string) => string | undefined;
   sales: Sale[];
   creditPayments: CreditPayment[];
   creditEats?: CreditEat[];
   // Both payment writes report the server's answer, so a refused collection
   // never announces itself as recorded — and the handler is what announces a
   // successful one, so this component must not toast on top of it.
-  onPayCreditEat?: (id: string, amount: number) => void | boolean | Promise<void | boolean>;
+  onPayCreditEat?: (id: string, amount: number, method?: DebtPaymentMethod) => void | boolean | Promise<void | boolean>;
   formatCurrency: (val: number) => string;
-  onPayCredit: (saleId: string, amount: number) => void | boolean | Promise<void | boolean>;
+  onPayCredit: (saleId: string, amount: number, method?: DebtPaymentMethod) => void | boolean | Promise<void | boolean>;
   triggerToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+}
+
+/** Cash goes in the drawer, phone money does not. Without asking, a MoMo
+ *  repayment was booked as cash and the drawer came up short at close. */
+export function DebtMethodPicker({ value, onChange }: { value: DebtPaymentMethod; onChange: (m: DebtPaymentMethod) => void }) {
+  return (
+    <div className="grid grid-cols-3 gap-2 mb-4" role="group" aria-label="How they paid">
+      {DEBT_PAYMENT_METHODS.map(m => (
+        <button key={m} type="button" onClick={() => onChange(m)} aria-pressed={value === m}
+          className={`h-11 rounded-xl border text-xs font-bold cursor-pointer ${value === m ? 'border-gold-brand bg-gold-brand/10 text-gold-brand' : 'border-white/10 bg-[#0A0A0A] text-zinc-400'}`}>
+          {m === 'MTN MoMo' ? 'MTN' : m === 'Airtel Money' ? 'Airtel' : 'Cash'}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 interface UnifiedRecord {
@@ -36,39 +54,26 @@ export default function CreditsLedger({
   onPayCreditEat,
   formatCurrency,
   onPayCredit,
+  phoneFor,
   triggerToast
 }: CreditsLedgerProps) {
   const [paymentKey, setPaymentKey] = useState<string | null>(null);
   const [paymentAmount, setPaymentAmount] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<DebtPaymentMethod>('Cash');
 
   const records = useMemo<UnifiedRecord[]>(() => {
-    const creditTotals: Record<string, number> = {};
-    creditPayments.forEach(p => {
-      creditTotals[p.saleId] = (creditTotals[p.saleId] || 0) + p.amount;
-    });
-
-    const saleRecs: UnifiedRecord[] = sales
-      .filter(s => isLiveSale(s) && s.paymentMethod === 'Credit / Book' && s.customerName)
-      .map(s => {
-        // Non-manager boots intentionally omit raw payment rows. The server's
-        // seller-safe balance is authoritative; local rows only add a queued
-        // collection the server has not confirmed yet. Max prevents double
-        // counting when both contain the same payment.
-        const paid = Math.max(Number(s.paidAmount) || 0, creditTotals[s.id] || 0);
-        return {
-          key: `sale:${s.id}`,
-          kind: 'sale' as const,
-          refId: s.id,
-          orderNumber: s.orderNumber,
-          customerName: s.customerName || 'Unknown',
-          total: s.total,
-          paidAmount: paid,
-          remaining: Math.max(0, s.total - paid),
-          createdAt: new Date(s.timestamp).toLocaleDateString(),
-          ts: Date.parse(s.timestamp) || 0,
-        };
-      })
-      .filter(r => r.remaining > 0);
+    const saleRecs: UnifiedRecord[] = openCreditSales(sales, creditPayments).map(({ sale: s, customerName, paid, due }) => ({
+      key: `sale:${s.id}`,
+      kind: 'sale' as const,
+      refId: s.id,
+      orderNumber: s.orderNumber,
+      customerName,
+      total: s.total,
+      paidAmount: paid,
+      remaining: due,
+      createdAt: formatDate(s.timestamp),
+      ts: Date.parse(s.timestamp) || 0,
+    }));
 
     // The Close-day credit book: manual credit lines live outside
     // sales, so without this merge Reports always read 0 even when the book
@@ -122,7 +127,7 @@ export default function CreditsLedger({
         // Awaited: this toast used to fire before the server had the payment, so
         // a refused collection announced itself as recorded and cleared the
         // amount the cashier had typed.
-        const written = await onPayCreditEat(record.refId, amtNum);
+        const written = await onPayCreditEat(record.refId, amtNum, paymentMethod);
         if (written === false) return;
         // No toast here on purpose: only the handler knows whether the server
         // took the money or this phone is still holding it for the queue, and
@@ -133,7 +138,7 @@ export default function CreditsLedger({
         return;
       }
 
-      const written = await onPayCredit(record.refId, amtNum);
+      const written = await onPayCredit(record.refId, amtNum, paymentMethod);
       if (written === false) return;
       // Same rule as the book branch: one truthful toast, from the handler.
       setPaymentKey(null);
@@ -212,7 +217,7 @@ export default function CreditsLedger({
             </div>
             <div className="ml-2 flex flex-col gap-1 shrink-0">
             <button
-              onClick={() => { setPaymentKey(record.key); setPaymentAmount(String(record.remaining)); }}
+              onClick={() => { setPaymentKey(record.key); setPaymentMethod('Cash'); setPaymentAmount(String(record.remaining)); }}
               className="px-3 min-h-[44px] flex items-center justify-center bg-green-600/20 text-green-400 border border-green-600/40 rounded-lg text-xs font-bold hover:bg-green-600/30 active:scale-95 transition-all whitespace-nowrap"
             >
               Record Payment
@@ -222,9 +227,9 @@ export default function CreditsLedger({
                 const msg = `Hello ${record.customerName}, reminder: ${record.orderNumber} balance ${formatCurrency(record.remaining)} of ${formatCurrency(record.total)} (${record.createdAt}). Please clear it when you can. Thank you!`;
                 // wa.me share link needs no saved number: WhatsApp opens with
                 // the text prefilled and the cashier just picks the customer.
-                const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                const url = supplierWhatsAppUrl(phoneFor?.(record.customerName), msg) || `https://wa.me/?text=${encodeURIComponent(msg)}`;
                 const w = window.open(url, '_blank', 'noopener');
-                if (w) triggerToast('Pick the customer in WhatsApp to send', 'success');
+                if (w) triggerToast(phoneFor?.(record.customerName) ? 'Check the message, then send it' : 'Pick the customer in WhatsApp to send', 'success');
                 else triggerToast('Could not open WhatsApp — copy manually', 'error');
               }}
               className="px-3 min-h-[44px] flex items-center justify-center bg-emerald-950/30 text-emerald-300 border border-emerald-800/40 rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-emerald-950/50 active:scale-95 transition-all whitespace-nowrap"
@@ -283,11 +288,13 @@ export default function CreditsLedger({
                   />
                 </div>
 
+                <DebtMethodPicker value={paymentMethod} onChange={setPaymentMethod} />
+
                 <button
                   onClick={handleRecordPayment}
                   disabled={collecting}
                   aria-busy={collecting}
-                  className="w-full h-10 bg-green-600 text-white font-black uppercase tracking-widest rounded-xl text-xs hover:bg-green-700 active:scale-98 transition-all disabled:opacity-60"
+                  className="w-full h-12 bg-green-600 text-white font-black uppercase tracking-widest rounded-xl text-xs hover:bg-green-700 active:scale-98 transition-all disabled:opacity-60"
                 >
                   {collecting ? 'Saving…' : 'Confirm Payment'}
                 </button>

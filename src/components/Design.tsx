@@ -68,7 +68,7 @@ export function MoneyHero({ label, value, sub, tone = 'white', title }: MoneyFig
           have been cut off is repeated in full underneath. A tooltip is not
           reachable with a thumb, and this is the figure a seller reads first. */}
       <p
-        className={`${String(value).length > 13 ? 'text-[19px] sm:text-[24px]' : 'text-[28px] sm:text-[32px]'} leading-tight font-black font-display tabular-nums break-words ${TONE_TEXT[tone]}`}
+        className={`${String(value).length > 13 ? 'text-[15px] sm:text-[24px]' : String(value).length > 10 ? 'text-[19px] sm:text-[28px]' : 'text-[28px] sm:text-[32px]'} leading-tight font-black font-display tabular-nums break-words ${TONE_TEXT[tone]}`}
         title={title}
       >
         {value}

@@ -156,6 +156,12 @@ export interface Sale {
   discount?: number;
   notes?: string;
   staffName?: string;
+  /** Cash the customer handed over, so the receipt can show the change. */
+  tenderedAmount?: number;
+  /** MTN / Airtel transaction ID typed from the payment SMS. */
+  paymentReference?: string;
+  /** Credit sales: the day the customer promised to pay, YYYY-MM-DD. */
+  creditDue?: string;
   /** Seller-safe credit balance computed on the server; raw payment history stays manager-only. */
   paidAmount?: number;
   outstandingAmount?: number;
@@ -564,6 +570,8 @@ export interface StoreSettings {
    *  Unset or empty means "not answered yet", which is NOT the same as
    *  answering none — an unanswered shop keeps every department it has. */
   trades?: string[];
+  /** Which close-day options the owner switched on or off. */
+  closeOptions?: Partial<Record<string, boolean>>;
   shopName: string;
   themeId: string;
   vibe: string;
@@ -585,6 +593,13 @@ export interface StoreSettings {
   discountPinAbove?: number; // discounts above this UGX need a manager PIN at charge time (0/empty = never)
   commissionPct?: number; // seller commission % of own sales, shown in Reports ranking
   dailyGoalRevenue?: number; // revenue target for the goal bar (0/empty = count goal only)
+  // Printed at the top of every receipt.
+  shopPhone?: string;
+  shopLocation?: string;
+  shopTin?: string;
+  // Merchant codes shown to the seller and customer when paying by phone.
+  momoMtnCode?: string;
+  momoAirtelCode?: string;
   receiptFooter?: string; // slogan/returns line printed under every receipt
   receiptLogoUrl?: string; // shop logo printed on receipts (/uploads/... or https://)
   ownerPhone?: string; // WhatsApp number for the daily close summary

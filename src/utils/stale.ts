@@ -26,11 +26,14 @@ export function staleProducts(
   const today = todayKey || todayLocalKey();
   const cutoff = Date.parse(today + 'T00:00:00Z') - days * 86400000;
   const out: { product: Product; daysSince: number | null }[] = [];
+  // "Never sold" means nothing until the shop has been selling for that long:
+  // on a new till every product is unsold.
+  const oldEnough = sales.some(s => isLiveSale(s) && Date.parse((s.timestamp || '').slice(0, 10) + 'T00:00:00Z') <= cutoff);
   for (const p of products) {
     if (p.isService || p.stockQty <= 0) continue;
     const last = lastSoldAt(p.id, sales);
     if (last === null) {
-      out.push({ product: p, daysSince: null });
+      if (oldEnough) out.push({ product: p, daysSince: null });
       continue;
     }
     if (Date.parse(last.slice(0, 10) + 'T00:00:00Z') <= cutoff) {

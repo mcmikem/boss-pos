@@ -415,10 +415,11 @@ export default defineConfig(() => {
         manifest: {
           // Build-time brand, set by the fleet provisioner per shop (e.g.
           // VITE_APP_NAME="Katwe Hardware" in that project's build env).
-          // Unset -> current IMAC branding unchanged.
-          name: process.env.VITE_APP_NAME ? `${process.env.VITE_APP_NAME} POS` : 'IMAC Enterprises POS',
-          short_name: process.env.VITE_APP_NAME || 'IMAC POS',
-          description: process.env.VITE_APP_NAME ? `Point of Sale system for ${process.env.VITE_APP_NAME}` : 'Point of Sale system for IMAC Enterprises',
+          // Unset -> the product's own name. A shop that wants its name on the
+          // installed icon sets VITE_APP_NAME.
+          name: process.env.VITE_APP_NAME ? `${process.env.VITE_APP_NAME} POS` : 'BOSS POS',
+          short_name: process.env.VITE_APP_NAME || 'BOSS POS',
+          description: process.env.VITE_APP_NAME ? `Point of Sale system for ${process.env.VITE_APP_NAME}` : 'Point of Sale for your shop',
           theme_color: '#0A0A0A',
           background_color: '#0A0A0A',
           display: 'standalone',

@@ -183,7 +183,7 @@ test('receiving posts stock, order lines and the expense in one idempotent state
 
 test('sale stock decrement is atomic, conditional and reports per-line shortages', () => {
   const start = api.indexOf("app.post('/api/sales'");
-  const body = api.slice(start, api.indexOf("app.post('/api/sales'") + 12000);
+  const body = api.slice(start, api.indexOf("app.post('/api/sales'") + 13000);
   assert.ok(body.includes('FOR UPDATE'), 'products must be locked before the decrement');
   assert.ok(body.includes('p.stockqty >= r.qty'), 'the decrement must be conditional on available stock');
   assert.ok(body.includes('NOT EXISTS (SELECT 1 FROM short_lines)'), 'the sale row must not commit when a line is short');

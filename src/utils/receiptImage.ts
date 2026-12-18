@@ -1,61 +1,10 @@
 import type { Sale, StoreSettings } from '../types';
-import { unitLabel } from './units';
-import { paymentLabel } from './serviceSale';
+import { buildReceiptLines } from './receipt';
 
-// Receipts customers can keep: a designed PNG (layout, logo, totals) instead
-// of editable plain text. One line model feeds the canvas renderer; the same
-// lines back the print HTML and the WhatsApp text so every channel agrees.
-export type ReceiptLineStyle = 'shop' | 'item' | 'muted' | 'total' | 'center' | 'divider' | 'fiscal';
-
-export interface ReceiptLine {
-  left: string;
-  right?: string;
-  style: ReceiptLineStyle;
-}
-
-export interface ReceiptContent {
-  shopName: string;
-  lines: ReceiptLine[];
-  footer?: string;
-}
-
-export function buildReceiptLines(
-  sale: Sale,
-  shopName: string,
-  formatCurrency: (val: number) => string,
-): ReceiptContent {
-  const lines: ReceiptLine[] = [
-    { left: sale.orderNumber, style: 'muted' },
-    { left: new Date(sale.timestamp).toLocaleString(), style: 'muted' },
-    { left: '', style: 'divider' },
-  ];
-  for (const i of sale.items) {
-    const qtyLabel = i.saleUnit ? unitLabel(i.qty, i.saleUnit) : `x${i.qty}`;
-    const name = i.variantLabel ? `${i.productName} (${i.variantLabel})` : i.productName;
-    lines.push({ left: `${name} ${qtyLabel}`, right: formatCurrency(i.lineTotal), style: 'item' });
-    if ((i.lineDiscount || 0) > 0) {
-      lines.push({ left: '  discount', right: `-${formatCurrency(i.lineDiscount || 0)}`, style: 'muted' });
-    }
-  }
-  if (sale.discount && sale.discount > 0) {
-    lines.push({ left: 'Discount', right: `-${formatCurrency(sale.discount)}`, style: 'muted' });
-  }
-  lines.push({ left: '', style: 'divider' });
-  lines.push({ left: 'TOTAL', right: formatCurrency(sale.total), style: 'total' });
-  const payBits = [paymentLabel(sale)];
-  if (sale.customerName) payBits.push(sale.customerName);
-  lines.push({ left: `Paid: ${payBits.join(' • ')}`, style: 'muted' });
-  if (sale.staffName) lines.push({ left: `Served by ${sale.staffName}`, style: 'muted' });
-  lines.push({ left: 'Thank you for your business!', style: 'center' });
-  if (sale.efrisStatus === 'issued' && sale.efrisFdn) {
-    lines.push({ left: '', style: 'divider' });
-    lines.push({ left: 'URA E-FISCAL RECEIPT', style: 'fiscal' });
-    lines.push({ left: `FDN: ${sale.efrisFdn}`, style: 'fiscal' });
-    if (sale.efrisInvoiceNo) lines.push({ left: `INV: ${sale.efrisInvoiceNo}`, style: 'fiscal' });
-    if (sale.efrisVerify) lines.push({ left: `VERIFY: ${sale.efrisVerify}`, style: 'fiscal' });
-  }
-  return { shopName: shopName || 'My Shop', lines };
-}
+// The receipt as a picture the customer can keep and nobody can edit. It draws
+// the same lines as the screen and the printer (see receipt.ts).
+export { buildReceiptLines };
+export type { ReceiptContent, ReceiptLine, ReceiptLineStyle } from './receipt';
 
 function loadLogo(url: string, timeoutMs = 3000): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -91,7 +40,7 @@ export async function renderReceiptPng(
   settings: StoreSettings,
   formatCurrency: (val: number) => string,
 ): Promise<Blob> {
-  const content = buildReceiptLines(sale, settings.shopName || 'My Shop', formatCurrency);
+  const content = buildReceiptLines(sale, settings.shopName || 'My Shop', formatCurrency, settings);
   const width = 640;
   const pad = 36;
   const maxW = width - pad * 2;
@@ -127,7 +76,7 @@ export async function renderReceiptPng(
       continue;
     }
     const size = line.style === 'total' ? 34 : line.style === 'shop' ? 40 : 24;
-    const weight = line.style === 'total' || line.style === 'fiscal' ? '900' : '400';
+    const weight = line.style === 'total' || line.style === 'fiscal' || line.style === 'warning' ? '900' : '400';
     const color = line.style === 'muted' ? '#555' : '#111';
     if (line.style === 'center' || line.style === 'fiscal' || !line.right) {
       const useSize = fitFont(ctx, line.left, maxW, mono(0, weight).replace('0px', '{size}px'), size);

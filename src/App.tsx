@@ -1,6 +1,12 @@
 import { useState, useEffect, Suspense, useRef, useMemo, useCallback } from 'react';
 import { lazyRetry } from './utils/lazyRetry';
-import FirstSaleTour, { isTourDone } from './components/FirstSaleTour';
+import FirstSaleTour from './components/FirstSaleTour';
+import CloseSettings from './components/CloseSettings';
+import { closeOptions } from './utils/closeOptions';
+import InstallApp from './components/InstallApp';
+import { install, useCanInstall } from './utils/install';
+import Welcome, { needsWelcome } from './components/Welcome';
+import { takeFreshSignIn } from './utils/freshSignIn';
 import { 
   ShoppingCart, Package, TrendingUp, Settings, X, Palette, Wallet, Download, Scissors, RefreshCw, LayoutGrid, ReceiptText, Moon, Sun, User, CalendarCheck, Wrench, Ellipsis, ChevronRight, Mail
 } from 'lucide-react';
@@ -8,6 +14,8 @@ import type { ComponentType } from 'react';
 import { Store, Users, Database, ChevronDown } from 'lucide-react';
 import { Product, Sale, Expense, Supplier, SupplierPrice, StaffMember, SaleItem, AppTheme, StoreSettings, CreditPayment, CreditEat, ProductionRegister, WastageLog, MomoTransfer, EfrisConfig, SaleSaveResult } from './types';
 import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, getStaffToken, peekOutbox, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, type BootData, type HandoverSummary, type CloseSummary, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus, type ReconcileResult } from './api';
+import { logOutOfShop } from './components/AccountGate';
+import { shopId } from './utils/shopAccount';
 import { enrichProductsWithIcons } from './data/icons';
 import { saveProducts, loadProducts, clearProductsCache } from './utils/cache';
 import { checkoutDraftScopeKey, readCheckoutDraftSync, loadActiveCheckoutDraft, saveActiveCheckoutDraft, clearActiveCheckoutDraft, type CheckoutDraftScope } from './utils/checkoutDraft';
@@ -25,6 +33,7 @@ import { holdPendingProducts, holdPendingSales } from './utils/pendingWrites';
 import type { CustomerProfile } from './utils/customers';
 import { loadCustomers } from './utils/customers';
 import { isPastClose, middayStamp, todayLocalKey } from './utils/dates';
+import { formatDate, formatDateTime, formatTime } from './utils/dates';
 import { readSyncReview, clearSyncReview, buildReconnectReport, type SyncReviewItem } from './utils/syncReview';
 import { salesCsv, productsCsv, creditCsv } from './utils/csv';
 import { reconcileCartPrices } from './utils/cart';
@@ -45,6 +54,7 @@ import { confirmDialog, promptDialog } from './components/Dialog';
 import PinGate from './components/PinGate';
 import SettingHelp, { ScopeChip } from './components/SettingHelp';
 import MorningBrief from './components/MorningBrief';
+import type { DebtPaymentMethod } from './utils/creditSales';
 import NotificationsBell from './components/NotificationsBell';
 import { pushNotice, dayKeyOf } from './utils/notifications';
 import { rememberSellerToday, sellerToday as sellerTodayOf, forgetSellerToday, type SellerToday } from './utils/staffMemory';
@@ -172,7 +182,7 @@ function removeDeletedExpense(id: string): void {
 const SETTINGS_SYNC_KEYS = new Set([
   'shopName','themeId','vibe','defaultPaymentMethod','dailyGoalNum','dailyGoalRevenue','loyaltyEveryN','loyaltyPct','discountPinAbove','commissionPct','receiptFooter','shopType','language','usdRate','momoFeePct','ownerPhone','communityGroupUrl',
   'categories','expenseCategories','showTailoring','showDesign','showBookings','showRepairs','sheetsUrl','eodCapital','branches','lockMinutes','features','ownerName','closeReminderLeadMin','closeReminderSound','closeSummaryAuto',
-  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName',
+  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName','shopPhone','shopLocation','shopTin','momoMtnCode','momoAirtelCode','trades','closeOptions',
 ]);
 function serializeSettings(s: StoreSettings): string {
   const filtered: Record<string, unknown> = {};
@@ -184,61 +194,45 @@ function serializeSettings(s: StoreSettings): string {
   return JSON.stringify(filtered);
 }
 
-// Already running as the installed app (not a browser tab)?
-function isStandalone(): boolean {
-  try {
-    if (window.matchMedia('(display-mode: standalone)').matches) return true;
-    if ((window.navigator as unknown as { standalone?: boolean }).standalone === true) return true;
-  } catch {}
-  return false;
-}
-
-// iPhones/iPads never fire beforeinstallprompt — install is manual there.
-function isIOSDevice(): boolean {
-  try {
-    const ua = navigator.userAgent || '';
-    if (/iphone|ipad|ipod/i.test(ua)) return true;
-    if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
-  } catch {}
-  return false;
-}
-
-// Laptop/desktop browsers often never fire beforeinstallprompt (engagement +
-// installability criteria), so "no prompt" must show manual steps — never
-// a dead row with no Go button.
-function isDesktopLike(): boolean {
-  try {
-    if (typeof window === 'undefined') return false;
-    return window.matchMedia('(pointer: fine)').matches;
-  } catch { return false; }
-}
-
 // Inline add-staff form used in Settings (first setup + later adds).
 // Add a person: a NAME and a ROLE. The PIN is not typed and not remembered —
 // the till writes one that nobody else on this till has, and hands it over once.
 // Asking a manager to invent a PIN is how four people ended up on the same
 // number, which is what made the sign-in screen show four names and not hers.
-function StaffFirstSetup({ onAdd, busy }: { onAdd: (name: string, role: 'manager' | 'cashier') => void; busy?: boolean }) {
+// `managerFirst`: no manager exists yet, so this person has to be one. A shop
+// whose only person is a cashier can never open its own Settings again.
+function StaffFirstSetup({ onAdd, busy, managerFirst = false }: { onAdd: (name: string, role: 'manager' | 'cashier') => void; busy?: boolean; managerFirst?: boolean }) {
   const [name, setName] = useState('');
-  const [role, setRole] = useState<'manager' | 'cashier'>('cashier');
+  const [pickedRole, setRole] = useState<'manager' | 'cashier'>('cashier');
+  const role = managerFirst ? 'manager' : pickedRole;
   return (
     <div>
       <div className="flex items-center gap-2">
-        <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Name" aria-label="Name of the person you are adding"
-          className="flex-1 min-w-0 h-10 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
-        <button onClick={() => setRole(role === 'manager' ? 'cashier' : 'manager')}
-          className="h-10 px-2.5 text-[10px] font-black uppercase rounded-xl border border-gold-brand/40 text-gold-brand shrink-0"
-          title={role === 'manager' ? 'Manager: money out, voids, prices, reports' : 'Cashier: selling and spending only'}>
-          {role === 'manager' ? 'MGR' : 'CSH'}
-        </button>
+        <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder={managerFirst ? 'Your name' : 'Name'} aria-label="Name of the person you are adding"
+          className="flex-1 min-w-0 h-11 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
         <button onClick={() => { if (name.trim() && !busy) { onAdd(name.trim(), role); setName(''); } }}
           disabled={!name.trim() || busy}
-          className="h-10 px-3 bg-gold-brand text-black font-black uppercase text-[10px] rounded-xl disabled:opacity-40 shrink-0 cursor-pointer">
+          className="h-11 px-4 bg-gold-brand text-black font-black uppercase text-xs rounded-xl disabled:opacity-40 shrink-0 cursor-pointer">
           {busy ? '…' : 'Add'}
         </button>
       </div>
-      <p className="text-[10px] text-zinc-600 mt-1.5 leading-snug">
-        Name and role is all you need. The till writes their PIN and shows it once — write it down and give it to them.
+      {managerFirst ? (
+        <p className="text-xs text-amber-300 font-bold mt-2 leading-snug">
+          Add yourself first, as the manager. You can add cashiers after that.
+        </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 mt-2" role="group" aria-label="Role">
+          {([['cashier', 'Cashier', 'Sells and records spending'], ['manager', 'Manager', 'Everything, including money and reports']] as const).map(([key, label, hint]) => (
+            <button key={key} type="button" onClick={() => setRole(key)} aria-pressed={role === key}
+              className={`min-h-[52px] px-3 py-2 rounded-xl border text-left cursor-pointer ${role === key ? 'border-gold-brand bg-gold-brand/10' : 'border-white/10 bg-[#0A0A0A]'}`}>
+              <span className={`block text-xs font-black ${role === key ? 'text-gold-brand' : 'text-zinc-300'}`}>{label}</span>
+              <span className="block text-[11px] text-zinc-500 font-medium leading-snug">{hint}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="text-[11px] text-zinc-500 mt-2 leading-snug">
+        The till makes their PIN and shows it once. Write it down and give it to them.
       </p>
     </div>
   );
@@ -256,6 +250,8 @@ function SettingsSection({ id, icon: Icon, title, hint, open, onToggle, children
   onToggle: () => void;
   children: React.ReactNode;
 }) {
+  // The tiles above are the menu; only the chosen page is on screen.
+  if (!open) return null;
   return (
     <section id={id} className="boss-card rounded-2xl border border-white/5 overflow-hidden scroll-mt-2">
       <button onClick={onToggle} aria-expanded={open}
@@ -299,9 +295,10 @@ const SCREEN_TITLES: Record<string, { title: string; hint: string }> = {
 
 const SETTINGS_SECTIONS = [
   { key: 'shop', label: 'Shop' },
+  { key: 'close', label: 'Close day' },
   { key: 'selling', label: 'Selling' },
   { key: 'staff', label: 'Staff' },
-  { key: 'staff-doors', label: 'Doors' },
+  { key: 'staff-doors', label: 'Cashiers' },
   { key: 'money', label: 'Money' },
   { key: 'security', label: 'PINs' },
   { key: 'look', label: 'Look' },
@@ -309,50 +306,10 @@ const SETTINGS_SECTIONS = [
   { key: 'billing', label: 'Billing' },
 ] as const;
 
-// Setup quiz: "what do you sell?" One tap per trade pre-builds the
-// workspace (areas + modules) so a tailor never meets a stock form.
-function SetupQuiz({ onApply }: {
-  onApply: (picked: string[]) => void;
-}) {
-  const [picked, setPicked] = useState<string[]>([]);
-  const [done, setDone] = useState<boolean>(() => {
-    try { return localStorage.getItem('boss_pos_quiz_done') === '1'; } catch { return false; }
-  });
-  if (done) return null;
-  const opts = [
-    { key: 'shop', label: 'Shelf products', hint: 'Shop goods' },
-    { key: 'eatery', label: 'Cooked food', hint: 'Eatery' },
-    { key: 'tailoring', label: 'Tailor orders', hint: 'Sewing' },
-    { key: 'design', label: 'Design & print', hint: 'Jobs' },
-    { key: 'bookings', label: 'Bookings', hint: 'Chairs' },
-    { key: 'repairs', label: 'Repairs', hint: 'Bench' },
-  ];
-  const toggle = (k: string) => setPicked(p => p.includes(k) ? p.filter(x => x !== k) : [...p, k]);
-  const apply = () => {
-    try { localStorage.setItem('boss_pos_quiz_done', '1'); } catch {}
-    setDone(true);
-    onApply(picked);
-  };
-  return (
-    <div className="boss-card p-4 rounded-2xl border border-gold-brand/30 mb-4">
-      <h3 className="text-xs font-black text-white uppercase tracking-widest font-display">What do you sell?</h3>
-      <p className="text-[11px] text-zinc-500 font-bold mt-0.5">Tick everything — the till sets itself up.</p>
-      <div className="grid grid-cols-2 gap-2 mt-3">
-        {opts.map(o => (
-          <button key={o.key} onClick={() => toggle(o.key)} aria-pressed={picked.includes(o.key)}
-            className={`p-3 rounded-xl border text-left transition-all active:scale-95 cursor-pointer ${picked.includes(o.key) ? 'border-gold-brand bg-gold-brand/10 text-white' : 'bg-[#0A0A0A] border-white/5 text-zinc-400'}`}>
-            <span className="block text-xs font-black uppercase tracking-wider">{o.label}</span>
-            <span className="block text-[10px] text-zinc-500 font-bold">{o.hint}</span>
-          </button>
-        ))}
-      </div>
-      <button onClick={apply}
-        className="mt-3 w-full h-11 bg-gold-brand text-black rounded-xl text-xs font-black uppercase tracking-wider hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer">
-        {picked.length === 0 ? 'Skip for now' : `Set up (${picked.length})`}
-      </button>
-    </div>
-  );
-}
+const SETTINGS_ICONS: Record<string, ComponentType<{ className?: string }>> = {
+  shop: Store, close: LayoutGrid, selling: ShoppingCart, staff: Users, 'staff-doors': LayoutGrid,
+  money: Wallet, security: User, look: Palette, data: Database, billing: ReceiptText,
+};
 
 // Subscription billing panel (Settings → Subscription, manager only): shows
 // the shop's plan, how to pay, and the claims the shop has filed. Payment is
@@ -360,9 +317,10 @@ function SetupQuiz({ onApply }: {
 // the operator confirms the money from their console, so a plan is never
 // marked "paid" by the phone that filed it.
 const BILLING_PLAN_PRESETS: Array<{ amount: number; label: string }> = [
-  { amount: 80000, label: 'Starter' },
-  { amount: 180000, label: 'Growth' },
-  { amount: 360000, label: 'Scale' },
+  // Same prices as landing/index.html, landing/terms.html and /api/plans.
+  { amount: 20000, label: 'Month' },
+  { amount: 185000, label: 'Year' },
+  { amount: 12000, label: 'First 25' },
 ];
 function BillingPanel({ formatCurrency, triggerToast }: {
   formatCurrency: (v: number) => string;
@@ -473,7 +431,7 @@ function BillingPanel({ formatCurrency, triggerToast }: {
                 <span className="text-zinc-200 tabular-nums">{ugx(c.amount)}</span>
                 <span className="text-zinc-500 uppercase">{Object.entries(status?.methods || {}).find(([k]) => k === c.method)?.[1] || c.method}</span>
                 {c.reference && <span className="text-zinc-600 truncate min-w-0">{c.reference}</span>}
-                <span className="text-zinc-600 shrink-0 ml-auto">{c.created_at ? new Date(c.created_at).toLocaleDateString() : ''}</span>
+                <span className="text-zinc-600 shrink-0 ml-auto">{c.created_at ? formatDate(c.created_at) : ''}</span>
               </div>
             ))}
           </div>
@@ -583,7 +541,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   // Settings accordion: which door is open sticks per device (default Shop).
   const [settingsSection, setSettingsSection] = useState<string>(() => {
-    try { return localStorage.getItem('boss_pos_settings_section') || 'shop'; } catch { return 'shop'; }
+    try { return localStorage.getItem('boss_pos_settings_section') || ''; } catch { return ''; }
   });
   const openSettingsSection = (key: string) => {
     setSettingsSection(key);
@@ -647,6 +605,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     { id: 'simple', door: 'selling', label: 'Simple menu', text: 'fewer buttons, for a new till', scope: 'phone' },
     { id: 'goal', door: 'selling', label: 'Daily sales goal', text: 'the target shown on the dashboard', scope: 'shop' },
     { id: 'loyalty', door: 'selling', label: 'Regulars reward', text: 'every Nth visit earns a discount', scope: 'shop' },
+    { id: 'close', door: 'close', label: 'Close day', text: 'boss, bank, mobile money, leftovers, stock, debts', scope: 'shop' },
     { id: 'staff', door: 'staff', label: 'Staff logins', text: 'one PIN per person, and each PIN is written for you', scope: 'shop' },
     { id: 'handover', door: 'staff-doors', label: 'Cashier hand-overs', text: 'let a seller claim money given to a named manager', scope: 'shop' },
     { id: 'doors', door: 'staff-doors', label: 'What cashiers can open', text: 'Close day, Stock, Sales', scope: 'shop' },
@@ -802,6 +761,8 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const [creditPayments, setCreditPayments] = useState<CreditPayment[]>([]);
   const [creditEats, setCreditEats] = useState<CreditEat[]>([]);
   const [customers, setCustomers] = useState<CustomerProfile[]>([]);
+  // Saved number for a debt reminder, matched on the name the till typed.
+  const phoneFor = (name: string) => customers.find(c => c.name.trim().toLowerCase() === name.trim().toLowerCase())?.phone;
   const [productionRegisters, setProductionRegisters] = useState<ProductionRegister[]>([]);
   const [wastageLogs, setWastageLogs] = useState<WastageLog[]>([]);
   const [momoTransfers, setMomoTransfers] = useState<MomoTransfer[]>([]);
@@ -870,7 +831,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   // Offline writes the server refused (conflict / sold out / rejected): kept
   // in plain language so the owner can re-enter what matters.
   const [syncReview, setSyncReview] = useState<SyncReviewItem[]>([]);
-  const [installPrompt, setInstallPrompt] = useState<Event | null>(null);
+  const canInstall = useCanInstall();
   // Dismissed forever once the user says "not now" — the banner must never nag.
   const [installDismissed, setInstallDismissed] = useState<boolean>(() => {
     try { return localStorage.getItem('boss_pos_install_dismissed') === '1'; } catch { return false; }
@@ -1110,6 +1071,13 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       // secret on someone's device that they still think grants rights.
       try { localStorage.removeItem('boss_pos_manager_pin'); } catch {}
 
+      const fresh = takeFreshSignIn();
+      if (fresh) {
+        localStorage.setItem('boss_pos_has_pin', 'true');
+        await signInAsSeller(fresh, true);
+        return;
+      }
+
       const cachedSettings = readCached<StoreSettings>('/api/settings');
       if (cachedSettings?.shopName) setSettings(prev => ({ ...prev, shopName: cachedSettings.shopName }));
 
@@ -1196,7 +1164,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   // index.html title is just the build-time brand; this keeps it accurate for
   // fleet shops and unchanged for IMAC (same value).
   useEffect(() => {
-    const name = settings.shopName || 'POS';
+    const name = settings.shopName || 'BOSS POS';
     document.title = name;
     const meta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
     if (meta) meta.setAttribute('content', name);
@@ -1373,30 +1341,6 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     try { await closeSummaryApi.markShared(id); } catch {}
     refreshCloseSummaries();
   }, [closeSummaries, refreshCloseSummaries, triggerToast, settings.ownerPhone]);
-
-  // PWA install prompt capture (preventDefault keeps it for our own button).
-  useEffect(() => {
-    const h = (e: Event) => { e.preventDefault(); setInstallPrompt(e); };
-    window.addEventListener('beforeinstallprompt', h);
-    return () => window.removeEventListener('beforeinstallprompt', h);
-  }, []);
-
-  // Fires the stored install prompt and reports back. Returns true when a
-  // prompt actually ran (button did something), false when there was nothing
-  // to fire (e.g. iPhone, which never provides one).
-  const runInstallPrompt = async (): Promise<boolean> => {
-    const ev = installPrompt as unknown as { prompt: () => void; userChoice?: Promise<{ outcome: string }> } | null;
-    if (!ev || typeof ev.prompt !== 'function') return false;
-    try {
-      ev.prompt();
-      const choice = await ev.userChoice?.catch(() => null);
-      if (choice && choice.outcome === 'accepted') {
-        triggerToast('Installing — find the app on your home screen', 'success');
-      }
-    } catch {}
-    setInstallPrompt(null);
-    return true;
-  };
 
   const dismissInstall = () => {
     try { localStorage.setItem('boss_pos_install_dismissed', '1'); } catch {}
@@ -1688,6 +1632,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       ? JSON.stringify({ eodCapital: (settings as { eodCapital?: unknown }).eodCapital ?? {} })
       : serializeSettings(settings);
     if (serialized === lastSentSettingsRef.current) return;
+    // Nothing counted yet: sending an empty float is refused, and the seller was
+    // told "Failed to save settings" the moment the first login was created.
+    if (tillOnly && !Object.keys((settings as { eodCapital?: Record<string, unknown> }).eodCapital ?? {}).length) return;
     // Don't echo the just-booted value back immediately — wait for a user edit
     if (lastSentSettingsRef.current === '' ) {
       lastSentSettingsRef.current = serialized;
@@ -1727,12 +1674,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   // Guided tour: the guide owns its own chapter/step state and watches live
   // signals (cart, sales, tab). Replay always restarts at chapter one —
   // the session key remounts it fresh, independent of sales history.
-  const [tourDone, setTourDone] = useState<boolean>(() => isTourDone());
+  // Only when the owner asks for it in Settings.
+  const [tourVisible, setTourVisible] = useState(false);
   const [tourSession, setTourSession] = useState(0);
-  const tourVisible = !tourDone;
+  const [welcoming, setWelcoming] = useState(needsWelcome);
   const replayTour = () => {
-    try { localStorage.removeItem('boss_pos_tour_done'); } catch {}
-    setTourDone(false);
+    setTourVisible(true);
     setTourSession(s => s + 1);
     setIsSettingsOpen(false);
     setActiveTab('sales');
@@ -1896,7 +1843,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   // "Ask once a day." Whoever sold earlier today is offered back in one tap on
   // the sign-in screen. Remembering the name never skips the PIN — see
   // utils/staffMemory for why that would be a lie in the ledger.
-  const signInAsSeller = async (s: { id: string, name: string; role: 'manager' | 'cashier'; token?: string }) => {
+  const signInAsSeller = async (s: { id: string, name: string; role: 'manager' | 'cashier'; token?: string }, quiet = false) => {
     // A real sign-in ends any till-only session, so the question is asked again
     // at the next lock rather than silently carrying on with no name.
     setSellAsTillSession(false);
@@ -1924,7 +1871,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         return;
       }
     }
-    triggerToast(`${s.name} is selling (${s.role})`, 'success');
+    if (!quiet) triggerToast(`${s.name} is selling (${s.role})`, 'success');
   };
 
   const handleUnlock = async (pin: string) => {
@@ -2095,7 +2042,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       const res = await backupsApi.run();
       if (res?.success && res.backup?.createdAt) {
         setLastBackupAt(res.backup.createdAt);
-        triggerToast(`Backup ${res.backup.id} saved · ${new Date(res.backup.createdAt).toLocaleString()} (${res.records ?? 0} records)`, 'success');
+        triggerToast(`Backup ${res.backup.id} saved · ${formatDateTime(res.backup.createdAt)} (${res.records ?? 0} records)`, 'success');
       } else {
         triggerToast(res?.error || 'Backup could not run right now — nothing was saved', 'error');
       }
@@ -2262,7 +2209,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       triggerToast('That backup cannot be restored here — nothing was written', 'error');
       return;
     }
-    const from = String(pre.exportedAt ? new Date(pre.exportedAt).toLocaleString() : 'an older untimed snapshot');
+    const from = String(pre.exportedAt ? formatDateTime(pre.exportedAt) : 'an older untimed snapshot');
     const where = pre.shop.matches ? 'this shop' : `another shop (${pre.shop.local.name})`;
     const collisions = pre.collisions.filter(c => c.overwrite > 0);
     const summary = collisions.length
@@ -3138,13 +3085,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     if (!person) return;
     const isLastManager = person.role === 'manager' && !staffList.some(s => s.role === 'manager' && s.active && s.id !== id);
     if (isLastManager) {
-      // The one action that would lock the whole shop out of everything.
-      if (!(await confirmDialog({
-        title: `${person.name} is the only manager`,
-        message: `${person.name} is the only manager on this till, so they cannot be removed — that would lock everyone out of money, stock and reports. Turn them off instead: they keep their PIN and their past sales, and can be turned back on.`,
-        confirmLabel: 'Turn off instead',
-      }))) return;
-      await handleUpdateStaff(id, { active: false });
+      // The one action that would lock the whole shop out of everything. It used
+      // to offer "turn off instead", which locks the shop out just the same.
+      triggerToast(`${person.name} is the only manager. Make someone else a manager first, then remove them.`, 'error');
       return;
     }
     if (!(await confirmDialog({
@@ -3245,11 +3188,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   // has it. A void here meant the ledger cleared the typed amount and said
   // "Payment recorded" for a payment the server had refused — the worst kind of
   // lie, because the money was still owed and nobody was told.
-  const handlePayCredit = async (saleId: string, amount: number): Promise<boolean> => {
+  const handlePayCredit = async (saleId: string, amount: number, paymentMethod: DebtPaymentMethod = 'Cash'): Promise<boolean> => {
     const payment: CreditPayment = {
       id: `cp-${Date.now()}`,
       saleId,
       amount,
+      paymentMethod,
       createdAt: new Date().toISOString(),
     };
     setCreditPayments(prev => [payment, ...prev]);
@@ -3302,16 +3246,16 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     }
   };
 
-  const handlePayCreditEat = async (id: string, amount: number): Promise<boolean> => {
+  const handlePayCreditEat = async (id: string, amount: number, paymentMethod: DebtPaymentMethod = 'Cash'): Promise<boolean> => {
     const prev = creditEats.find(c => c.id === id);
     const next = { ...(prev as CreditEat), paidAmount: (prev?.paidAmount || 0) + amount, paid: (prev?.paidAmount || 0) + amount >= (prev?.total || 0) };
     // Book collections are cash in hand too — record a payment leg so close
     // totals and the ledger see them (saleId namespaced, never collides).
-    const leg: CreditPayment = { id: `cp-${Date.now()}`, saleId: `book:${id}`, amount, createdAt: new Date().toISOString() };
+    const leg: CreditPayment = { id: `cp-${Date.now()}`, saleId: `book:${id}`, amount, paymentMethod, createdAt: new Date().toISOString() };
     setCreditEats(cs => cs.map(c => c.id === id ? next : c));
     setCreditPayments(prevPs => [leg, ...prevPs]);
     try {
-      const { outcome } = await creditEatApi.pay(id, amount);
+      const { outcome } = await creditEatApi.pay(id, amount, paymentMethod);
       triggerToast(
         outcome.status === 'queued'
           ? `Payment of ${formatCurrency(amount)} saved on this phone \u2014 it will sync when you are back online`
@@ -3597,48 +3541,38 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     return Array.from(cats).sort();
   }, [products, creditEats, productionRegisters]);
 
+  const closeOn = closeOptions(settings.closeOptions, settings.trades, {
+    losses: wastageLogs.length > 0,
+    plan: productionRegisters.length > 0,
+    credit: creditEats.length > 0 || sales.some((s) => s.paymentMethod === 'Credit / Book'),
+    bank: momoTransfers.some((m) => m.to === 'bank'),
+    float: momoTransfers.some((m) => m.to === 'float'),
+    manager: momoTransfers.some((m) => m.to === 'manager'),
+  });
+
   const renderContent = () => {
     switch (activeTab) {
       case 'sales':
         return (
           <ErrorBoundary key="sales">
-          {isOn(settings.features, 'briefing') && (
+          {/* Selling comes first on a phone: once there is something to sell, the
+              briefing and setup cards move under the products. They used to push
+              the first product a full screen and a half down. */}
+          <div className="flex flex-col">
+          <div className={products.length > 0 ? 'order-last lg:order-none' : ''}>
+          {isOn(settings.features, 'briefing') && sales.length > 0 && (
             <MorningBrief sales={sales} products={products} creditEats={creditEats} pendingCount={pendingCount} lastSyncedAt={lastSyncedAt}
               formatCurrency={formatCurrency} onNavigate={(t) => setActiveTab(t)} onSync={handleForceSync}
               dailyGoal={settings.dailyGoalNum} dailyGoalRevenue={settings.dailyGoalRevenue} expenses={expenses} momoTransfers={momoTransfers} eodCapital={settings.eodCapital}
-              managerView={isManager || !staffConfigured} sellerName={activeStaff?.name || staffName} />
+              managerView={isManager || !staffConfigured} sellerName={activeStaff?.name || staffName} creditPayments={creditPayments} />
           )}
-          {isManager && isOn(settings.features, 'setupChecklist') && !setupDismissed && products.length === 0 && (
-            <SetupQuiz
-              onApply={(picked) => {
-                if (picked.includes('eatery')) {
-                  const cats = new Set(categories);
-                  cats.add('Eatery'); cats.add('Drinks');
-                  setCategories(ensureDrinks(Array.from(cats)));
-                }
-                setSettings(prev => ({
-                  ...prev,
-                  showTailoring: prev.showTailoring || picked.includes('tailoring'),
-                  showDesign: prev.showDesign || picked.includes('design'),
-                  showBookings: prev.showBookings || picked.includes('bookings'),
-                  showRepairs: prev.showRepairs || picked.includes('repairs'),
-                }));
-                triggerToast(picked.length === 0 ? 'Kept your current setup' : 'Workspace ready — add your first item', picked.length === 0 ? 'info' : 'success');
-              }} />
-          )}
-          {isManager && isOn(settings.features, 'setupChecklist') && !setupDismissed && (() => {
+          {isManager && isOn(settings.features, 'setupChecklist') && !setupDismissed && sales.length > 0 && (() => {
             const installed = typeof window !== 'undefined' && (
               window.matchMedia('(display-mode: standalone)').matches ||
               (window.navigator as unknown as { standalone?: boolean }).standalone === true
             );
             // Slim carousel: one current step + Next, so setup never eats the
-            // sell screen. Install always has an action (prompt, or the help
-            // banner on laptops where no prompt ever fires).
-            const showInstallHelp = () => {
-              try { localStorage.removeItem('boss_pos_install_dismissed'); } catch {}
-              setInstallDismissed(false);
-              try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
-            };
+            // sell screen.
             const steps = [
               { key: 'stock', label: 'Add your first products', done: products.length > 0, act: () => setActiveTab('inventory') },
               { key: 'sale', label: 'Make your first sale', done: sales.length > 0 },
@@ -3646,7 +3580,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             ];
             const laterSteps = [
               { key: 'name', label: 'Name your shop', done: !!settings.shopName && settings.shopName !== 'My Shop', act: () => setIsSettingsOpen(true) },
-              { key: 'install', label: installed ? 'App installed' : 'Install the app', done: installed, act: installPrompt ? () => { runInstallPrompt(); } : showInstallHelp },
+              { key: 'install', label: installed ? 'App installed' : 'Install the app', done: installed, act: canInstall ? () => { void install(); } : undefined },
             ];
             const allSteps = [...steps, ...laterSteps];
             const doneCount = allSteps.filter(s => s.done).length;
@@ -3674,7 +3608,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                     return (
                       <div className="flex items-center gap-2">
                         <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-black bg-[#0A0A0A] text-zinc-500 border border-white/10">•</span>
-                        <span className="flex-1 min-w-0 text-xs font-bold uppercase tracking-wider truncate text-zinc-100">{focus.label}</span>
+                        <span className="flex-1 min-w-0 text-xs font-bold text-zinc-100 leading-snug">{focus.label}</span>
                         {focus.act && (
                           <button onClick={focus.act}
                             className="h-8 px-3 bg-gold-brand/10 border border-gold-brand/40 text-gold-brand rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-gold-brand/20 transition-all cursor-pointer shrink-0">
@@ -3716,6 +3650,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               </div>
             );
           })()}
+          </div>
           <Sales 
             products={products} onAddSale={handleAddSale}
             onUpdateProduct={handleUpdateProduct}
@@ -3734,6 +3669,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             onAddProduction={handleAddProduction} onDeleteProduction={handleDeleteProduction}
             salesHistory={sales} wastageLogs={wastageLogs}
             onUndoSale={handleUndoSale}
+            hideProfit={staffConfigured && !isManager}
             onGoToStock={() => setActiveTab('inventory')}
             onGoClose={() => setActiveTab('registers')}
             creditEats={creditEats}
@@ -3742,7 +3678,6 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             onRecordIngredientTopUp={handleIngredientTopUp}
             hideMoney={!!settings.blindClose && !isManager}
             simple={isSimpleNav}
-            hideGuide={tourVisible}
             onRequirePin={(msg) => requirePin(msg, true)}
             canEditPrices={isManager}
             onRequestManagerSignIn={() => { setStaffVerifyError(null); setShowStaffSwitcher(true); }}
@@ -3762,6 +3697,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             onSaveCustomer={handleSaveCustomer}
             onDeleteCustomer={handleDeleteCustomer}
           />
+          </div>
           </ErrorBoundary>
         );
       case 'inventory':
@@ -3808,11 +3744,15 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           <ErrorBoundary key="registers">
           <Suspense fallback={<div className="flex items-center justify-center min-h-[50vh]"><div className="w-8 h-8 border-2 border-gold-brand border-t-transparent rounded-full animate-spin" /></div>}>
           <CategoryRegister
+            phoneFor={phoneFor}
+            closeOn={closeOn}
             segments={registersSegments}
             products={products}
             sales={sales}
             expenses={expenses}
             creditEats={creditEats}
+            creditPayments={creditPayments}
+            onPayCredit={handlePayCredit}
             productionRegisters={productionRegisters}
             wastageLogs={wastageLogs}
             momoTransfers={momoTransfers}
@@ -3863,6 +3803,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           <ErrorBoundary key="analytics">
           <Suspense fallback={<div className="flex items-center justify-center min-h-[50vh]"><div className="w-8 h-8 border-2 border-gold-brand border-t-transparent rounded-full animate-spin" /></div>}>
           <Analytics 
+            phoneFor={phoneFor}
             sales={sales} expenses={expenses} products={products}
             suppliers={suppliers} supplierPrices={supplierPrices}
             creditPayments={creditPayments}
@@ -3918,6 +3859,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             onAddProduction={handleAddProduction} onDeleteProduction={handleDeleteProduction}
             salesHistory={sales} wastageLogs={wastageLogs}
             onUndoSale={handleUndoSale}
+            hideProfit={staffConfigured && !isManager}
             onGoToStock={() => setActiveTab('inventory')}
             onGoClose={() => setActiveTab('registers')}
             creditEats={creditEats}
@@ -3925,7 +3867,6 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             onRecordIngredientTopUp={handleIngredientTopUp}
             hideMoney={!!settings.blindClose && !isManager}
             simple={isSimpleNav}
-            hideGuide={tourVisible}
             onRequirePin={(msg) => requirePin(msg, true)}
             canEditPrices={isManager}
             onRequestManagerSignIn={() => { setStaffVerifyError(null); setShowStaffSwitcher(true); }}
@@ -3995,7 +3936,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             {settings.shopName}
           </h1>
           {SCREEN_TITLES[activeTab] && (
-            <span aria-current="page" title={SCREEN_TITLES[activeTab]?.hint} className="text-[10px] font-black uppercase tracking-widest text-zinc-300 bg-white/5 border border-white/10 rounded-full px-2 py-0.5 shrink-0 whitespace-nowrap cursor-help">
+            <span aria-current="page" title={SCREEN_TITLES[activeTab]?.hint} className="text-[10px] font-black uppercase tracking-widest text-zinc-300 bg-white/5 border border-white/10 rounded-full px-2 py-0.5 shrink-0 whitespace-nowrap cursor-help hidden sm:inline-block">
               {SCREEN_TITLES[activeTab].title}
             </span>
           )}
@@ -4013,7 +3954,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               className="bg-amber-950/50 text-amber-300 font-extrabold px-2 py-1 rounded-full uppercase tracking-widest font-sans border border-amber-500/40 text-[10px] leading-none cursor-help"
               title={`${pendingCount} change(s) waiting for the server. They are saved on this phone and will go up on their own.`}
             >
-              {pendingCount} not saved
+              {pendingCount} waiting<span className="hidden sm:inline"> to send</span>
             </span>
           ) : isOnline === false ? (
             <span className="text-[10px] bg-rose-950/40 text-rose-300 font-extrabold px-2 py-1 rounded-full uppercase tracking-widest font-sans border border-rose-500/30">
@@ -4036,29 +3977,29 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             🔍
           </button>
           <button onClick={() => setShowHelp(true)} aria-label="Help and guide"
-            className="text-[10px] bg-white/5 text-zinc-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-white/10 hover:bg-white/10 hover:text-white transition-all cursor-pointer">
+            className="hidden sm:inline-block text-[10px] bg-white/5 text-zinc-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-white/10 hover:bg-white/10 hover:text-white transition-all cursor-pointer">
             ?
           </button>
           {openTill && (
             <button onClick={() => setIsSettingsOpen(true)}
               title="No PIN is set — anyone can open this till. Tap to set one."
               aria-label="No PIN set — anyone can open this till. Tap to set one."
-              className="text-[8px] bg-rose-950/60 text-rose-300 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-rose-500/40 cursor-pointer">
+              className="hidden sm:inline-block text-[10px] bg-rose-950/60 text-rose-300 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-rose-500/40 cursor-pointer">
               No PIN set
             </button>
           )}
         </div>
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-          {installPrompt && (
-            <button onClick={() => { runInstallPrompt(); }}
-              className="h-7 px-2 sm:px-3 bg-gold-brand text-black font-black text-[10px] rounded-lg uppercase tracking-wider hover:opacity-90 transition-all cursor-pointer shrink-0">
+          {canInstall && (
+            <button onClick={() => { void install(); }}
+              className="hidden sm:block h-7 px-2 sm:px-3 bg-gold-brand text-black font-black text-[10px] rounded-lg uppercase tracking-wider hover:opacity-90 transition-all cursor-pointer shrink-0">
               Install<span className="hidden sm:inline"> app</span>
             </button>
           )}
           <button onClick={() => setShowTillCheck(true)}
             title="Check this till — connection, and anything still waiting to save"
             aria-label="Check this till"
-            className="h-8 w-8 rounded-lg border border-white/10 text-zinc-400 hover:text-gold-brand hover:border-gold-brand/40 flex items-center justify-center shrink-0 cursor-pointer">
+            className="hidden sm:flex h-8 w-8 rounded-lg border border-white/10 text-zinc-400 hover:text-gold-brand hover:border-gold-brand/40 items-center justify-center shrink-0 cursor-pointer">
             <Wrench className="w-4 h-4" />
           </button>
           <button onClick={handleSwitchStaff}
@@ -4082,7 +4023,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           <NotificationsBell onNavigate={(t) => setActiveTab(t)} />
           {isManager && (
             <button onClick={() => { refreshCloseSummaries(); setShowSummaryInbox(true); }}
-              className="relative p-1.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0"
+              className={`relative min-h-10 min-w-10 items-center justify-center bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0 ${unreadSummaries.length > 0 ? 'flex' : 'hidden sm:flex'}`}
               title={unreadSummaries.length > 0 ? `${unreadSummaries.length} unread close ${unreadSummaries.length === 1 ? 'summary' : 'summaries'}` : 'Close summaries'}
               aria-label={unreadSummaries.length > 0 ? `Close summaries, ${unreadSummaries.length} unread` : 'Close summaries'}>
               <Mail className="w-4 h-4" />
@@ -4097,10 +4038,10 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             const next = theme === 'light' ? 'dark' : 'light';
             setTheme(next);
             try { localStorage.setItem(THEME_KEY, next); } catch {}
-          }} className="p-1.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} aria-label="Toggle dark mode">
+          }} className="hidden sm:block p-1.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} aria-label="Toggle dark mode">
             {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
           </button>
-          <button onClick={() => setIsSettingsOpen(true)} className="p-1.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title="Settings" id="settings-gear-btn">
+          <button onClick={() => setIsSettingsOpen(true)} aria-label="Settings" className="min-h-10 min-w-10 flex items-center justify-center bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title="Settings" id="settings-gear-btn">
             <Settings className="w-4 h-4" />
           </button>
         </div>
@@ -4149,47 +4090,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             </p>
           </div>
         )}
-        {/* First-run install banner: new devices see this before anything else.
-            Dismissed forever on "Not now". iPhones get manual steps (no prompt). */}
-        {!installDismissed && (() => {
-          try {
-            if (isStandalone()) return null;
-          } catch { return null; }
-          const ios = isIOSDevice();
-          const desktop = !ios && isDesktopLike();
-          if (!installPrompt && !ios && !desktop) return null;
-          return (
-            <div className="boss-card p-4 rounded-2xl border border-gold-brand/40 bg-gold-brand/5 mb-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-gold-brand/15 border border-gold-brand/30 flex items-center justify-center shrink-0">
-                  <Download className="w-5 h-5 text-gold-brand" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs font-black text-white uppercase tracking-widest">Install the app</p>
-                  <p className="text-[11px] text-zinc-400 font-bold mt-0.5 leading-snug">
-                    {ios
-                      ? 'On iPhone: tap Share, then "Add to Home Screen" — it opens fast and works offline.'
-                      : installPrompt
-                        ? 'One tap — opens fast, works offline, syncs faster.'
-                        : 'On this laptop: browser menu ⋮ → “Install page as app” (Chrome/Edge) — then it opens fast and works offline.'}
-                  </p>
-                  <div className="flex gap-2 mt-2.5">
-                    {!ios && installPrompt && (
-                      <button onClick={() => { runInstallPrompt(); }}
-                        className="h-10 px-5 bg-gold-brand text-black font-black uppercase tracking-widest text-xs rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer">
-                        Install
-                      </button>
-                    )}
-                    <button onClick={dismissInstall}
-                      className="h-10 px-4 border border-zinc-700 text-zinc-400 font-bold uppercase tracking-wider text-xs rounded-xl hover:text-zinc-200 transition-all cursor-pointer">
-                      {ios || !installPrompt ? 'Got it' : 'Not now'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+        {!installDismissed && activeTab === 'sales' && <InstallApp onClose={dismissInstall} />}
         {renderContent()}
       </main>
 
@@ -4337,7 +4238,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 <span><span className="block text-sm font-bold text-white">{t(settings.language, 'spend')}</span>
                 <span className="block text-[11px] text-zinc-500 font-bold">Log what the shop spends</span></span>
               </button>
-              {tabOpen('analytics') && (
+              {tabOpen('analytics') && !isManager && (
               <button onClick={() => { setActiveTab('analytics'); setShowSuppliers(false); setShowMore(false); }}
                 className="w-full flex items-center gap-3 p-4 rounded-2xl border border-white/5 bg-[#0A0A0A] hover:border-gold-brand/40 text-left active:scale-[0.98] transition-all cursor-pointer min-h-[60px]">
                 <TrendingUp className="w-5 h-5 text-gold-brand shrink-0" />
@@ -4368,12 +4269,16 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         </div>
       )}
 
+      {welcoming && authState === 'ready' && (
+        <Welcome onDone={() => { setWelcoming(false); fetchAllData().catch(() => {}); }} />
+      )}
+
       {tourVisible && (
         // The guide is non-critical: if it ever throws, it dies silently and
         // the till keeps selling (the per-tab boundary would nuke the screen).
         <ErrorBoundary key="tour" fallback={<></>}>
           <FirstSaleTour key={tourSession}
-          onDone={() => setTourDone(true)}
+          onDone={() => setTourVisible(false)}
           onNavigate={(t) => setActiveTab(t)}
           signals={{
             cartCount: cart.reduce((s, i) => s + i.qty, 0),
@@ -4450,7 +4355,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                             <ReceiptText className="w-4 h-4 text-gold-brand shrink-0" />
                             <div className="min-w-0 flex-1">
                               <span className="block text-xs font-bold text-white truncate">{s.customerName || 'Walk-in'} • {formatCurrency(s.total)}</span>
-                              <span className="block text-[10px] text-zinc-500 font-bold">{s.id} • {new Date(s.timestamp).toLocaleDateString()}</span>
+                              <span className="block text-[10px] text-zinc-500 font-bold">{s.id} • {formatDate(s.timestamp)}</span>
                             </div>
                           </button>
                         ))}
@@ -4641,6 +4546,18 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   visible and the rest were cut with no fade, no arrow and no
                   hint that the row moved — the PINs and Data doors were simply
                   invisible unless you happened to try scrolling sideways. */}
+              <div className="grid grid-cols-3 gap-2 sm:hidden">
+                <button type="button" onClick={() => { setIsSettingsOpen(false); setShowHelp(true); }}
+                  className="h-11 rounded-xl border border-white/10 text-xs font-bold text-zinc-300 cursor-pointer">Help</button>
+                <button type="button" onClick={() => { setIsSettingsOpen(false); setShowTillCheck(true); }}
+                  className="h-11 rounded-xl border border-white/10 text-xs font-bold text-zinc-300 cursor-pointer">Check till</button>
+                <button type="button" onClick={() => {
+                    const next = theme === 'light' ? 'dark' : 'light';
+                    setTheme(next);
+                    try { localStorage.setItem(THEME_KEY, next); } catch {}
+                  }}
+                  className="h-11 rounded-xl border border-white/10 text-xs font-bold text-zinc-300 cursor-pointer">{theme === 'light' ? 'Dark screen' : 'Light screen'}</button>
+              </div>
               {/* Search first. Eight doors, and to reach "Blind close" you had
                   to know which door it lived in — which is the whole problem
                   with a menu you have to remember. */}
@@ -4673,24 +4590,28 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   ))}
                 </div>
               ) : (
-              <div className="sticky top-0 z-10 -mx-1 px-1 py-1.5 bg-[#141414]/95 backdrop-blur grid grid-cols-4 sm:grid-cols-9 gap-1.5">
-                {orderedSections.map(s => (
-                  <button key={s.key} onClick={() => openSettingsSection(s.key)}
-                    aria-current={settingsSection === s.key ? 'true' : undefined}
-                    className={`min-w-0 h-9 px-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all active:scale-95 cursor-pointer truncate ${settingsSection === s.key ? 'bg-gold-brand border-gold-brand text-black' : 'bg-[#0A0A0A] border-white/10 text-zinc-400 hover:text-zinc-200'}`}>
-                    {s.label}
-                  </button>
-                ))}
+              <div className="grid grid-cols-3 gap-2">
+                {orderedSections.map(s => {
+                  const Icon = SETTINGS_ICONS[s.key] || Store;
+                  return (
+                    <button key={s.key} onClick={() => openSettingsSection(s.key)}
+                      aria-current={settingsSection === s.key ? 'true' : undefined}
+                      className={`min-w-0 h-20 px-1.5 flex flex-col items-center justify-center gap-1.5 rounded-xl text-xs font-bold border-2 transition-all active:scale-95 cursor-pointer ${settingsSection === s.key ? 'bg-gold-brand/15 border-gold-brand text-white' : 'bg-[#0A0A0A] border-white/5 text-zinc-300'}`}>
+                      <Icon className="w-6 h-6 text-gold-brand" />
+                      <span className="truncate max-w-full">{s.label}</span>
+                    </button>
+                  );
+                })}
                 {!showAdvancedSettings && settingsSearch.trim().length < 2 && (
                   <button onClick={() => { setShowAdvancedSettings(true); try { localStorage.setItem('boss_pos_show_advanced_settings', '1'); } catch {} }}
-                    className="min-w-0 h-9 px-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border border-dashed border-white/20 bg-transparent text-zinc-500 hover:text-zinc-300 transition-all active:scale-95 cursor-pointer truncate">
-                    + More
+                    className="col-span-3 h-11 rounded-xl text-xs font-bold border border-dashed border-white/20 bg-transparent text-zinc-500 hover:text-zinc-300 transition-all active:scale-95 cursor-pointer truncate">
+                    More settings
                   </button>
                 )}
                 {showAdvancedSettings && (
                   <button onClick={() => { setShowAdvancedSettings(false); try { localStorage.setItem('boss_pos_show_advanced_settings', '0'); } catch {} }}
-                    className="min-w-0 h-9 px-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border border-dashed border-white/20 bg-transparent text-zinc-500 hover:text-zinc-300 transition-all active:scale-95 cursor-pointer truncate">
-                    Less
+                    className="col-span-3 h-11 rounded-xl text-xs font-bold border border-dashed border-white/20 bg-transparent text-zinc-500 hover:text-zinc-300 transition-all active:scale-95 cursor-pointer truncate">
+                    Fewer settings
                   </button>
                 )}
               </div>
@@ -4700,10 +4621,25 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               <div className="space-y-1">
                 <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider flex items-center gap-1 flex-wrap">Shop Name <SettingHelp label="Shop Name" text="Your shop's name. It shows at the top of every till, on receipts and on the daily close message." /></label>
                 <input type="text" value={settings.shopName} onChange={(e) => setSettings(prev => ({ ...prev, shopName: e.target.value || 'My Shop' }))}
-                  className="w-full h-12 bg-[#0A0A0A] border border-white/5 text-sm px-4 rounded-xl text-white font-bold focus:border-gold-brand outline-none" placeholder="e.g. IMAC Phone Shop" />
+                  className="w-full h-12 bg-[#0A0A0A] border border-white/5 text-sm px-4 rounded-xl text-white font-bold focus:border-gold-brand outline-none" placeholder="e.g. Nakato Phone Shop" />
                 <input type="text" value={settings.receiptFooter || ''} onChange={(e) => setSettings(prev => ({ ...prev, receiptFooter: e.target.value.slice(0, 120) || undefined }))}
                   title="Printed under every receipt (slogan, returns policy)"
                   className="mt-2 w-full h-12 bg-[#0A0A0A] border border-white/5 text-sm px-4 rounded-xl text-white font-bold focus:border-gold-brand outline-none" placeholder="Receipt footer, e.g. No returns after 3 days" />
+                <p className="pt-2 text-xs text-zinc-400 font-bold uppercase tracking-wider">On your receipts</p>
+                {([
+                  ['shopPhone', 'Shop phone', '07XX XXX XXX', 'tel'],
+                  ['shopLocation', 'Where the shop is', 'e.g. Kikuubo Lane, Shop 14', 'text'],
+                  ['shopTin', 'TIN (if you have one)', '10 digits', 'numeric'],
+                  ['momoMtnCode', 'MTN MoMo merchant code', 'For customers to pay you', 'numeric'],
+                  ['momoAirtelCode', 'Airtel Money merchant code', 'For customers to pay you', 'numeric'],
+                ] as const).map(([key, label, hint, mode]) => (
+                  <label key={key} className="block">
+                    <span className="block text-[11px] text-zinc-500 font-bold mb-1">{label}</span>
+                    <input type="text" inputMode={mode} value={settings[key] || ''}
+                      onChange={(e) => setSettings(prev => ({ ...prev, [key]: e.target.value.slice(0, 80) }))}
+                      className="w-full h-12 bg-[#0A0A0A] border border-white/5 text-sm px-4 rounded-xl text-white font-bold focus:border-gold-brand outline-none" placeholder={hint} />
+                  </label>
+                ))}
                 <div className="mt-2 flex items-center gap-2">
                   {settings.receiptLogoUrl ? (
                     <img src={settings.receiptLogoUrl} alt="Shop logo"
@@ -4933,6 +4869,10 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 )}
               </div>
               </SettingsSection>
+              <SettingsSection id="set-close" icon={LayoutGrid} title="Close day" hint="Where money goes, what to check"
+                open={settingsSection === 'close'} onToggle={() => toggleSettingsSection('close')}>
+                <CloseSettings on={closeOn} onChange={(choice) => setSettings(prev => ({ ...prev, closeOptions: { ...(prev.closeOptions || {}), ...choice } }))} />
+              </SettingsSection>
               <SettingsSection id="set-selling" icon={ShoppingCart} title="Selling" hint="Modules, till control, payments, goals, rewards"
                 open={settingsSection === 'selling'} onToggle={() => toggleSettingsSection('selling')}>
               <div className="space-y-2">
@@ -5130,7 +5070,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 {!staffConfigured ? (
                   <>
                     <p className="text-[10px] text-zinc-600 leading-relaxed">One PIN per person. Each seller's own PIN opens the till and signs them in at once — cashiers sell, managers unlock everything.</p>
-                    <StaffFirstSetup onAdd={handleAddStaff} />
+                    <StaffFirstSetup onAdd={handleAddStaff} managerFirst />
                   </>
                 ) : isManager ? (
                   <>
@@ -5165,7 +5105,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                             if (ok) handleUpdateStaff(s.id, { role: becoming });
                           }}
                           className="text-[9px] font-black uppercase px-2 py-1 rounded-lg border border-gold-brand/40 text-gold-brand" title={s.role === 'manager' ? `Make ${s.name} a cashier` : `Make ${s.name} a manager`}>
-                          {s.role === 'manager' ? 'MGR' : 'CSH'}
+                          {s.role === 'manager' ? 'Manager' : 'Cashier'}
                         </button>
                         {/* The till writes the PIN. Asking a manager to invent
                             one is how four people ended up sharing a number. */}
@@ -5196,7 +5136,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                       }}
                       onDismiss={() => {}}
                     />
-                    <StaffFirstSetup onAdd={handleAddStaff} />
+                    <StaffFirstSetup onAdd={handleAddStaff} managerFirst={!staffList.some(s => s.role === 'manager' && s.active)} />
                     <p className="text-[10px] text-zinc-600 leading-relaxed">Cashiers see Sell + Spend only — no stock, reports, close-out, or settings. Voids and refunds ask for a manager.</p>
                   </>
                 ) : (
@@ -5207,10 +5147,10 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               {showAdvancedSettings && (
               <SettingsSection id="set-money" icon={Wallet} title="Money" hint="Owner number, sheets, EFRIS receipts"
                 open={settingsSection === 'money'} onToggle={() => toggleSettingsSection('money')}>
-              <div className="border-t border-white/5 pt-3 space-y-2">
-                <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider flex items-center gap-1">
-                  <Download className="w-3.5 h-3.5 text-emerald-400" /> Google Sheets
-                </label>
+              <details className="border-t border-white/5 pt-3 space-y-2">
+                <summary className="text-xs text-zinc-400 font-bold uppercase tracking-wider cursor-pointer min-h-10 flex items-center gap-1">
+                  <Download className="w-3.5 h-3.5 text-emerald-400" /> Copy sales to Google Sheets (advanced)
+                </summary>
                 <input type="url" value={settings.sheetsUrl || ''} placeholder="Paste web-app URL (https://script.google.com/macros/s/...)"
                   onChange={(e) => setSettings(prev => ({ ...prev, sheetsUrl: e.target.value }))}
                   className="w-full h-12 bg-[#0A0A0A] border border-white/5 text-sm px-4 rounded-xl text-white font-bold focus:border-emerald-500 outline-none" />
@@ -5223,26 +5163,27 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                     {sheetStatus.lastError ? (
                       <>Last sale/expense did NOT reach the sheet — {sheetStatus.lastError}</>
                     ) : sheetStatus.lastOkAt ? (
-                      <>Sheet synced OK — last successful send {new Date(sheetStatus.lastOkAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.</>
+                      <>Sheet synced OK — last successful send {formatTime(sheetStatus.lastOkAt)}.</>
                     ) : (
                       <>Not connected yet — paste your URL and tap Test Connection.</>
                     )}
                   </div>
                 )}
                 <p className="text-[10px] text-zinc-600 leading-relaxed">Every sale and expense is added to the sheet automatically. To set up: create a Google Sheet → Extensions → Apps Script → paste the script from the repo (scripts/appsscript-sheet.gs) → Deploy → Web app → paste the <span className="text-zinc-400">/exec</span> URL here.</p>
-              </div>
+              </details>
               {isManager && (
               <div className="border-t border-white/5 pt-3 space-y-2">
                 <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider flex items-center gap-1">
                   <ReceiptText className="w-3.5 h-3.5 text-gold-brand" /> URA EFRIS fiscal invoices
                 </label>
+                <p className="text-[11px] text-zinc-500 leading-relaxed">Only for shops URA has told to use EFRIS. Leave it Off if unsure. Practice makes test receipts that are not sent to URA.</p>
                 {efrisForm ? (
                   <>
                     <div className="grid grid-cols-3 gap-2">
                       {(['off', 'sandbox', 'provider'] as const).map(m => (
                         <button key={m} onClick={() => setEfrisForm(prev => prev ? { ...prev, mode: m, enabled: m !== 'off' } : prev)}
                           className={`py-2 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${efrisForm.mode === m ? 'border-gold-brand bg-gold-brand/10 text-white font-extrabold' : 'bg-[#0A0A0A] border-transparent text-zinc-500 hover:text-zinc-300'}`}>
-                          {m === 'off' ? 'Off' : m === 'sandbox' ? 'Sandbox' : 'Live'}
+                          {m === 'off' ? 'Off' : m === 'sandbox' ? 'Practice' : 'Live'}
                         </button>
                       ))}
                     </div>
@@ -5252,7 +5193,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                           <input type="text" value={efrisForm.tin} placeholder="Shop TIN"
                             onChange={(e) => setEfrisForm(prev => prev ? { ...prev, tin: e.target.value } : prev)}
                             className="h-11 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
-                          <input type="text" value={efrisForm.deviceNo} placeholder="Device no."
+                          <input type="text" value={efrisForm.deviceNo} placeholder="URA device number"
                             onChange={(e) => setEfrisForm(prev => prev ? { ...prev, deviceNo: e.target.value } : prev)}
                             className="h-11 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
                         </div>
@@ -5263,21 +5204,21 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                           <input type="number" min="0" max="100" value={efrisForm.vatRate} placeholder="VAT %"
                             onChange={(e) => setEfrisForm(prev => prev ? { ...prev, vatRate: Number(e.target.value) } : prev)}
                             className="h-11 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
-                          <input type="text" value={efrisForm.goodsPrefix} placeholder="Goods prefix"
+                          <input type="text" value={efrisForm.goodsPrefix} placeholder="Goods code prefix"
                             onChange={(e) => setEfrisForm(prev => prev ? { ...prev, goodsPrefix: e.target.value } : prev)}
                             className="h-11 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
                         </div>
                         {efrisForm.mode === 'provider' && (
                           <>
-                            <input type="url" value={efrisForm.providerBase} placeholder="Fiscal endpoint base URL (https://…)"
+                            <input type="url" value={efrisForm.providerBase} placeholder="Web address from your EFRIS provider"
                               onChange={(e) => setEfrisForm(prev => prev ? { ...prev, providerBase: e.target.value } : prev)}
                               className="w-full h-11 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
-                            <input type="password" value={efrisToken} placeholder={efrisHasToken ? 'Token saved — enter a new one to replace' : 'Provider bearer token'}
+                            <input type="password" value={efrisToken} placeholder={efrisHasToken ? 'Token saved — enter a new one to replace' : 'Password from your EFRIS provider'}
                               onChange={(e) => setEfrisToken(e.target.value)}
                               className="w-full h-11 bg-[#0A0A0A] border border-white/5 text-sm px-3 rounded-xl text-white font-bold focus:border-gold-brand outline-none" />
                             <div className="rounded-xl border border-amber-800/30 bg-amber-950/20 p-3 space-y-1">
                               <p className="text-[10px] font-black uppercase tracking-wider text-amber-300">Before going live</p>
-                              <p className="text-[10px] text-zinc-400 font-bold leading-relaxed">1 · URA approved this TIN's device (1–2 days). 2 · Goods registered in EFRIS matching prefix “{efrisForm.goodsPrefix || 'BOSS'}”. 3 · Endpoint + token filled — your provider may bill separately. Rehearse in Sandbox first; filing never blocks a sale.</p>
+                              <p className="text-[10px] text-zinc-400 font-bold leading-relaxed">1 · URA approved this TIN's device (1–2 days). 2 · Goods registered in EFRIS matching prefix “{efrisForm.goodsPrefix || 'BOSS'}”. 3 · Endpoint + token filled — your provider may bill separately. Try Practice first; filing never blocks a sale.</p>
                             </div>
                           </>
                         )}
@@ -5346,10 +5287,10 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               </SettingsSection>
               )}
               {showAdvancedSettings && (
-              <SettingsSection id="set-staff-doors" icon={LayoutGrid} title="Cashier doors" hint="What cashiers may open — Sell and Spend always on"
+              <SettingsSection id="set-staff-doors" icon={LayoutGrid} title="Cashier access" hint="What cashiers may open — Sell and Spend always on"
                 open={settingsSection === 'staff-doors'} onToggle={() => toggleSettingsSection('staff-doors')}>
               <div className="space-y-1">
-                <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider flex items-center gap-1 flex-wrap">Cashier can open <ScopeChip scope="shop" /> <SettingHelp label="Cashier doors" text="Sell and Spend are always on. Tick what else cashiers may open: Close day for the evening close-out (blind mode hides every total), Stock and Sales only if you trust them with it. Cashiers need the Sales door to spot mistakes and ask for fixes." /></label>
+                <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider flex items-center gap-1 flex-wrap">Cashier can open <ScopeChip scope="shop" /> <SettingHelp label="Cashier access" text="Sell and Spend are always on. Tick what else cashiers may open: Close day for the evening close-out (blind mode hides every total), Stock and Sales only if you trust them with it. Cashiers need Sales to spot mistakes and ask for fixes." /></label>
                 {([['registers', 'Close day'], ['inventory', 'Stock'], ['analytics', 'Sales']] as const).map(([tab, label]) => {
                   const doors = settings.cashierTabs ?? ['registers'];
                   const on = doors.includes(tab);
@@ -5429,6 +5370,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   Log out all devices
                 </button>
                 <p className="text-[10px] text-zinc-600">Use if a till is lost/stolen or shared. Ends the session everywhere instantly.</p>
+                {shopId() && (
+                  <button onClick={async () => { if (!(await logOutOfShop())) triggerToast('Some sales are not sent yet. Connect to the internet first.', 'error'); }}
+                    className="w-full h-10 border border-white/10 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer">
+                    Log out of this shop
+                  </button>
+                )}
                 <div className="rounded-xl border border-white/5 bg-[#0A0A0A] p-3 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-black uppercase tracking-wider text-zinc-400">Why PIN keeps asking ({lockLog.length})</span>
@@ -5447,7 +5394,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                       {lockLog.slice(0, 5).map((e, i) => (
                         <div key={i} className="flex items-center justify-between gap-2 text-[10px] font-bold">
                           <span className="text-zinc-300 truncate">{e.reason}</span>
-                          <span className="text-zinc-600 shrink-0">{new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                          <span className="text-zinc-600 shrink-0">{formatTime(e.at)}</span>
                         </div>
                       ))}
                     </div>
@@ -5525,7 +5472,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider">Data</label>
                 <div className="flex items-center justify-between text-[10px] text-zinc-500 font-bold">
                   <span>Server backup</span>
-                  <span>{lastBackupAt ? `Last: ${new Date(lastBackupAt).toLocaleString()}` : 'Checking…'}</span>
+                  <span>{lastBackupAt ? `Last: ${formatDateTime(lastBackupAt)}` : 'Checking…'}</span>
                 </div>
                 <button onClick={handleRunBackupNow}
                   className="w-full h-10 bg-zinc-900 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider hover:border-gold-brand/40 transition-all cursor-pointer">
@@ -5654,7 +5601,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                     const backupProds = backupTableRows(b.data, 'products');
                     const curSales = sales.length;
                     const backupSales = backupTableRows(b.data, 'sales');
-                    const when = b.createdAt ? new Date(b.createdAt).toLocaleString() : 'unknown time';
+                    const when = b.createdAt ? formatDateTime(b.createdAt) : 'unknown time';
                     triggerToast(`Backup ${b.id || ''} (${when}) — Products: ${backupProds} vs ${curProds} now, Sales: ${backupSales} vs ${curSales} now`, 'info');
                   } catch (err) { triggerToast((err as { message?: string })?.message || 'Backup diff failed', 'error'); }
                 }} className="w-full h-10 bg-zinc-900 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider hover:border-gold-brand/40">Compare with last backup</button>
@@ -5743,7 +5690,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                             {entry.requestId && <p className="text-[9px] text-zinc-600 font-mono truncate">trace {entry.requestId}</p>}
                           </div>
                           <span className="text-[9px] text-zinc-600 font-bold shrink-0">
-                            {new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            {formatTime(entry.at)}
                           </span>
                         </div>
                       ))}
@@ -5776,7 +5723,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   <div key={row.id} className="bg-[#0A0A0A] border border-white/5 rounded-xl px-3 py-2 text-[10px] font-bold">
                     <p className="text-zinc-300 truncate">{row.msg}</p>
                     <p className="text-[9px] text-zinc-600 font-bold">
-                      {row.kind} · {new Date(row.at).toLocaleString()}
+                      {row.kind} · {formatDateTime(row.at)}
                       {row.sent ? ' · reported' : ' · waiting for signal'}
                       {row.traceId ? ` · trace ${row.traceId}` : ''}
                     </p>

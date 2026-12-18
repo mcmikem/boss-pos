@@ -3,6 +3,7 @@ import { Sale, SaleItem, SplitTender } from '../types';
 import { Loader2 } from 'lucide-react';
 import { t } from '../utils/i18n';
 import { splitLegs } from '../utils/serviceSale';
+import { shiftDayKey, todayLocalKey } from '../utils/dates';
 
 export type ConfirmSaleResult = boolean | void | { status: 'saved' | 'queued'; sale?: Sale };
 
@@ -21,7 +22,18 @@ interface ConfirmSaleModalProps {
   splitTenders?: SplitTender[];
   formatCurrency: (val: number) => string;
   lang?: unknown;
+  customerName?: string;
+  customerPhone?: string;
+  onCustomerPhone?: (value: string) => void;
+  creditDue?: string;
+  onCreditDue?: (value: string) => void;
+  paymentReference?: string;
+  onPaymentReference?: (value: string) => void;
+  /** The shop's MoMo Pay / Airtel merchant code, shown so the customer can pay it. */
+  merchantCode?: string;
 }
+
+const FIELD = 'w-full h-11 bg-[#0A0A0A] border border-white/10 text-white rounded-xl px-3 text-sm outline-none focus:border-gold-brand';
 
 export default function ConfirmSaleModal({
   isOpen,
@@ -38,6 +50,14 @@ export default function ConfirmSaleModal({
   splitTenders,
   formatCurrency,
   lang,
+  customerName,
+  customerPhone = '',
+  onCustomerPhone,
+  creditDue = '',
+  onCreditDue,
+  paymentReference = '',
+  onPaymentReference,
+  merchantCode,
 }: ConfirmSaleModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -83,6 +103,10 @@ export default function ConfirmSaleModal({
   }, [isOpen]);
 
   if (!isOpen) return null;
+  const isCredit = paymentMethod === 'Credit / Book';
+  const usesPhoneMoney = paymentMethod === 'MTN MoMo' || paymentMethod === 'Airtel Money'
+    || (paymentMethod === 'Split' && !!splitTenders?.some(leg => leg.method !== 'Cash'));
+  const inDays = (days: number) => shiftDayKey(todayLocalKey(), days);
   const tendered = parseFloat(cashReceived || '');
   const showTender = paymentMethod === 'Cash' && cashReceived !== undefined && cashReceived !== '' && !isNaN(tendered);
   const finished = saveState === 'saved' || saveState === 'queued';
@@ -167,6 +191,12 @@ export default function ConfirmSaleModal({
               <span className="font-bold text-white tabular-nums">{formatCurrency(leg.amount)}</span>
             </div>
           ))}
+          {customerName && (
+            <div className="flex justify-between gap-3 text-xs">
+              <span className="text-zinc-400 shrink-0">Customer</span>
+              <span className="font-bold text-white text-right break-words min-w-0">{customerName}</span>
+            </div>
+          )}
           {sellerName && (
             <div className="flex justify-between text-xs">
               <span className="text-zinc-400">Seller</span>
@@ -186,6 +216,40 @@ export default function ConfirmSaleModal({
             </>
           )}
         </div>
+        {isCredit && onCustomerPhone && onCreditDue && (
+          <div className="space-y-3 mb-4">
+            <label className="block text-xs font-bold text-zinc-400">
+              Customer phone
+              <input type="tel" inputMode="tel" value={customerPhone} onChange={e => onCustomerPhone(e.target.value)}
+                placeholder="07XX XXX XXX" className={`${FIELD} mt-1`} />
+            </label>
+            <label className="block text-xs font-bold text-zinc-400">
+              Will pay by
+              <input type="date" value={creditDue} min={inDays(0)} onChange={e => onCreditDue(e.target.value)}
+                className={`${FIELD} mt-1`} />
+            </label>
+            <div className="flex gap-2">
+              {([['Tomorrow', 1], ['1 week', 7], ['1 month', 30]] as const).map(([label, days]) => (
+                <button key={label} type="button" onClick={() => onCreditDue(inDays(days))} aria-pressed={creditDue === inDays(days)}
+                  className={`flex-1 h-10 rounded-lg border text-xs font-bold cursor-pointer ${creditDue === inDays(days) ? 'border-gold-brand text-gold-brand bg-gold-brand/10' : 'border-white/10 text-zinc-400'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {usesPhoneMoney && merchantCode && (
+          <p className="text-sm font-bold text-zinc-200 bg-[#0A0A0A] border border-white/10 rounded-xl px-3 py-2 mb-3 flex justify-between gap-3">
+            <span>Customer pays to code</span><span className="text-gold-brand tabular-nums">{merchantCode}</span>
+          </p>
+        )}
+        {usesPhoneMoney && onPaymentReference && (
+          <label className="block text-xs font-bold text-zinc-400 mb-3">
+            Transaction ID from the SMS (optional)
+            <input type="text" value={paymentReference} maxLength={40} autoCapitalize="characters" autoComplete="off"
+              onChange={e => onPaymentReference(e.target.value)} className={`${FIELD} mt-1`} />
+          </label>
+        )}
         {(paymentMethod === 'MTN MoMo' || paymentMethod === 'Airtel Money') && (
           <p className="text-[11px] font-bold text-amber-300 bg-amber-950/30 border border-amber-800/40 rounded-xl px-3 py-2 mb-4 leading-snug">
             Check the {paymentMethod === 'MTN MoMo' ? 'MTN' : 'Airtel'} SMS on your phone matches {formatCurrency(total)} before confirming — the till can't verify phone money itself.

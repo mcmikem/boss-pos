@@ -182,6 +182,10 @@ html.light-theme [class*="focus:border-gold-brand"]:focus { border-color: #7a5f0
   font-weight: 600;
 }
 
+/* Price and stock chips on product tiles: light chips on paper, or the
+   daylight (dark) text colours sit on a near-black chip and vanish. */
+html.light-theme .photo-badge { background-color: #ffffff !important; }
+
 /* Tabular numbers for prices/totals so totals don't jitter while typing. */
 .tnum, .font-display {
   font-variant-numeric: tabular-nums;
