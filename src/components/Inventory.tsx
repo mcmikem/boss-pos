@@ -782,6 +782,10 @@ export default function Inventory({
             and the expiry filter were clipped off a 360px phone with no way to
             reach them. Count is the stocktake. */}
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap shrink-0">
+          <button onClick={() => { setQuickMode(true); setIsAddingNew(true); }} id="tour-add-product"
+            className="h-12 px-5 rounded-2xl bg-gold-brand text-black text-xs font-black uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer">
+            <Plus className="w-4 h-4" /> Add item
+          </button>
           <button onClick={() => { setBulkCategory(categories[0] || ''); setBulkRows([{ name: '', price: '' }]); setShowBulk(true); }}
             className="h-12 px-4 bg-[#141414] border border-white/5 hover:border-gold-brand/40 text-zinc-300 font-black rounded-2xl text-xs uppercase tracking-wider transition-all active:scale-95 cursor-pointer touch-target flex items-center gap-1.5"
             title="Bale day: add many products fast, details later">
@@ -815,18 +819,18 @@ export default function Inventory({
               </button>
             ))}
           </div>
-          <button onClick={() => setExpiringOnly(v => !v)} aria-pressed={expiringOnly} aria-label={`Show only expiring items, ${expiringCount} items`} title="Only items expiring within 30 days (or past)"
+          {(expiringOnly || expiringCount > 0) && <button onClick={() => setExpiringOnly(v => !v)} aria-pressed={expiringOnly} aria-label={`Show only expiring items, ${expiringCount} items`} title="Only items expiring within 30 days (or past)"
             className={`h-12 px-4 rounded-2xl text-xs font-black uppercase tracking-wider border transition-all active:scale-95 cursor-pointer touch-target tabular-nums ${expiringOnly ? 'bg-amber-950/40 border-amber-600/40 text-amber-300' : 'bg-[#141414] border-white/5 text-zinc-500 hover:text-zinc-300'}`}>
             {expiringOnly ? `✓ Expiring • ${expiringCount}` : `Expiring • ${expiringCount}`}
-          </button>
-          <button onClick={() => setLowStockOnly(v => !v)} aria-pressed={lowStockOnly} aria-label="Show only low-stock items"
+          </button>}
+          {(lowStockOnly || lowStockProducts.length > 0) && <button onClick={() => setLowStockOnly(v => !v)} aria-pressed={lowStockOnly} aria-label="Show only low-stock items"
             className={`h-12 px-4 rounded-2xl text-xs font-black uppercase tracking-wider border transition-all active:scale-95 cursor-pointer touch-target tabular-nums ${lowStockOnly ? 'bg-rose-950/40 border-rose-600/40 text-rose-300' : 'bg-[#141414] border-white/5 text-zinc-500 hover:text-zinc-300'}`}>
             {lowStockOnly ? `✓ Low stock • ${lowStockProducts.length}` : `Low stock • ${lowStockProducts.length}`}
-          </button>
+          </button>}
         </div>
       </section>
 
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3" aria-label="Stock at a glance">
+      {products.some(p => !p.isService) && <section className="grid grid-cols-2 sm:grid-cols-4 gap-3" aria-label="Stock at a glance">
         <div className="boss-card p-3 border-l-4 border-l-zinc-500 flex flex-col justify-between">
           <MoneyStat label="Products" value={products.length} />
         </div>
@@ -855,7 +859,7 @@ export default function Inventory({
             sub={deadCapital > 0 ? `${formatCurrency(deadCapital)} tied up` : 'No sale in 30+ days'}
           />
         </div>
-      </section>
+      </section>}
 
       {supplierPriceSync.matchedIngredients > 0 && supplierPriceSync.changedProducts.length > 0 && (
         <div className="boss-card p-4 border border-amber-600/30 bg-amber-950/20 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
@@ -1000,10 +1004,7 @@ export default function Inventory({
         </div>
       </section>
 
-      <button onClick={() => { setQuickMode(true); setIsAddingNew(true); }} id="tour-add-product"
-        className="fixed bottom-24 right-4 z-40 w-14 h-14 bg-gold-brand text-black rounded-2xl shadow-2xl flex items-center justify-center active:scale-95 transition-transform border border-white/10">
-        <Plus className="w-8 h-8" />
-      </button>
+
 
       {/* BULK ADD MODAL (bale day: names + prices fast, details later) */}
       {showBulk && (

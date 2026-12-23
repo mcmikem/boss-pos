@@ -1148,8 +1148,8 @@ test('the PIN is asked once a day; the till PIN never carries authority', () => 
   assert.match(app, /forgetSellerToday\(\);\s*\n\s*setSellerToday\(null\)/);
   // And the lock screen says the model out loud.
   assert.match(gate, /stickyName\?: string \| null/);
-  assert.match(gate, /Still \$\{stickyName\} — till PIN opens/);
-  assert.match(gate, /Manager powers need their own PIN, typed fresh/);
+  assert.match(gate, /\$\{stickyName\} is still selling/);
+  assert.match(gate, /Managers use their own PIN for refunds and settings/);
 });
 
 

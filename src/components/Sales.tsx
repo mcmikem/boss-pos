@@ -173,7 +173,7 @@ interface SalesProps {
 
 const localOrderNumber = () => {
   const key = 'boss_pos_order_counter';
-  const current = parseInt(localStorage.getItem(key) || '8492', 10);
+  const current = parseInt(localStorage.getItem(key) || '0', 10);
   const next = current + 1;
   localStorage.setItem(key, String(next));
   // Offline temp number — server renumbers to canonical Order # on sync (api/index.js:1050)
@@ -2190,14 +2190,14 @@ export default function Sales({
             formatCurrency={formatCurrency}
             onClose={() => { setReprintSale(null); setReceiptFresh(false); }}
             footer={undoSaleId && onUndoSale ? (
-              <div className="flex items-center gap-2 pt-1">
-                <button onClick={() => { const id = undoSaleId; if (undoTimer.current) clearTimeout(undoTimer.current); setUndoSaleId(null); setReprintSale(null); if (id) onUndoSale(id); }}
-                  className="flex-1 h-11 rounded-xl bg-emerald-500 text-black font-black text-xs uppercase tracking-wider active:scale-95 transition-all cursor-pointer">
-                  Undo this sale
+              <div className="space-y-1 pt-1">
+                <button onClick={() => { if (undoTimer.current) clearTimeout(undoTimer.current); setUndoSaleId(null); setReprintSale(null); setReceiptFresh(false); }}
+                  className="w-full h-12 rounded-xl bg-gold-brand text-black font-black text-sm uppercase tracking-wider active:scale-95 transition-all cursor-pointer">
+                  New sale
                 </button>
-                <button onClick={() => { if (undoTimer.current) clearTimeout(undoTimer.current); setUndoSaleId(null); }}
-                  className="h-11 px-4 rounded-xl border border-white/10 text-zinc-400 font-bold text-xs uppercase tracking-wider cursor-pointer">
-                  Keep
+                <button onClick={() => { const id = undoSaleId; if (undoTimer.current) clearTimeout(undoTimer.current); setUndoSaleId(null); setReprintSale(null); if (id) onUndoSale(id); }}
+                  className="w-full h-10 text-zinc-400 font-bold text-xs underline underline-offset-4 cursor-pointer">
+                  Undo this sale
                 </button>
               </div>
             ) : undefined}

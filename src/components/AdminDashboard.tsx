@@ -216,6 +216,17 @@ function ShopActions({ shop, token, onDone }: { shop: AdminShop; token: string; 
   const [reference, setReference] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [reset, setReset] = useState<{ phone: string; password: string } | null>(null);
+  const resetPassword = async () => {
+    setConfirmReset(false);
+    setMsg(null);
+    try {
+      setReset(await adminSend(token, 'POST', `/shop/${shop.id}/password`));
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+  };
   const planApi = useUpdateShopPlan(token);
   const payApi = useManualPayment(token);
   const cancelApi = useCancelShopSubscription(token);
@@ -271,6 +282,22 @@ function ShopActions({ shop, token, onDone }: { shop: AdminShop; token: string; 
           </button>
         )}
       </div>
+      {reset ? (
+        <div className="rounded-xl border border-gold-brand/40 p-3 space-y-1 text-xs font-bold text-zinc-300">
+          <p>New password: <span className="text-base font-black text-white select-all">{reset.password}</span></p>
+          <p>Send it only to <a className="underline text-white" href={`https://wa.me/${reset.phone}`} target="_blank" rel="noopener noreferrer">+{reset.phone}</a>. It is shown once.</p>
+        </div>
+      ) : confirmReset ? (
+        <button onClick={() => void resetPassword()}
+          className="w-full h-10 bg-amber-500 text-black rounded-xl text-[11px] font-black uppercase cursor-pointer">
+          Yes, the old password will stop working
+        </button>
+      ) : (
+        <button onClick={() => setConfirmReset(true)}
+          className="w-full h-10 border border-zinc-800 text-zinc-400 rounded-xl text-[11px] font-black uppercase hover:text-gold-brand cursor-pointer">
+          Reset password
+        </button>
+      )}
       {msg && <p className="text-[11px] font-bold text-zinc-300">{msg}</p>}
     </div>
   );

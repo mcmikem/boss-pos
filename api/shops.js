@@ -25,6 +25,7 @@ export const BUSINESS_TRADES = {
   eatery: ['kitchen', 'sell'],
   chapati: ['kitchen'],
   shop: ['sell'],
+  wholesale: ['sell'],
   stationery: ['sell', 'orders'],
   tailor: ['orders', 'sell'],
   salon: ['services', 'sell'],

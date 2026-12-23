@@ -152,6 +152,7 @@ export default function Analytics({
   const [expenseCatFilter, setExpenseCatFilter] = useState<string | null>(null);
   const [saleSearch, setSaleSearch] = useState('');
   const [showCustomers, setShowCustomers] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   const [branchFilter, setBranchFilter] = useState<string>('All');
   const branchOptions = useMemo(() => {
     const fromSettings = (settings.branches || []).filter(Boolean);
@@ -679,8 +680,10 @@ const colorsMap: { [key: string]: string } = {
     return bits.join(' · ');
   }, [sales, expenses, products, momoTransfers, eodCapital, formatCurrency]);
 
-  return (
-    <div className="space-y-6 animate-fade-in pb-4" id="analytics-tab-content">
+  const noCosts = filteredSales.length > 0 && filteredSales.every(x => x.items.every(i => !i.unitCost));
+
+  const top = (
+    <>
       {!showSuppliers && (
         <p data-testid="what-changed" className="text-[13px] sm:text-sm text-zinc-200 font-bold leading-snug bg-zinc-950/60 border border-white/5 rounded-xl px-3 py-2.5">
           <span className="text-gold-brand uppercase tracking-widest text-[10px] font-black">Today</span>{' '}
@@ -690,16 +693,11 @@ const colorsMap: { [key: string]: string } = {
       <section className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 sm:gap-4">
         <div className="min-w-0">
           <h2 className="text-2xl sm:text-3xl font-black text-white uppercase tracking-tight font-display truncate">
-            {showSuppliers ? 'Suppliers' : 'Sales'}
+            {showSuppliers ? 'Suppliers' : 'Reports'}
           </h2>
           <p className="text-sm text-zinc-400 mt-1 font-bold tracking-wider">
             {showSuppliers ? 'Manage your suppliers' : 'What sold, profit & expenses'}
           </p>
-          {!showSuppliers && (
-            <p className="text-[9px] text-zinc-600 font-mono mt-0.5">
-              Build {typeof __BUILD_COMMIT__ === 'string' && __BUILD_COMMIT__ !== 'dev' ? __BUILD_COMMIT__.slice(0, 7) : 'dev'}
-            </p>
-          )}
         </div>
         <div className="flex flex-wrap gap-2 shrink-0">
           {!showSuppliers && (
@@ -748,6 +746,12 @@ const colorsMap: { [key: string]: string } = {
           onChanged={() => onSalesChanged?.()}
         />
       )}
+    </>
+  );
+
+  return (
+    <div className="space-y-6 animate-fade-in pb-4" id="analytics-tab-content">
+      {showSuppliers && top}
 
       {showSuppliers ? (
         <section className="space-y-4">
@@ -874,9 +878,11 @@ const colorsMap: { [key: string]: string } = {
       ) : (
         <>
           <Dashboard
+            full={showMore}
             sales={sales} expenses={expenses} products={products}
             formatCurrency={formatCurrency} onNavigate={onNavigate}
             onShowAllReports={() => {
+              setShowMore(true);
               setShowAllDays(true);
               setTimeout(() => { try { document.getElementById('daily-breakdown')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {} }, 80);
             }}
@@ -887,6 +893,26 @@ const colorsMap: { [key: string]: string } = {
             triggerToast={triggerToast}
             momoTransfers={momoTransfers}
           />
+          {/* Credits Ledger — includes till credit sales AND Ababanjibwa Sente book */}
+          <div className="lg:col-span-1">
+            <CreditsLedger 
+              phoneFor={phoneFor}
+              sales={sales}
+              creditPayments={creditPayments}
+              creditEats={creditEats}
+              onPayCreditEat={onPayCreditEat}
+              formatCurrency={formatCurrency}
+              onPayCredit={onPayCredit}
+              triggerToast={triggerToast}
+            />
+          </div>
+
+          <button type="button" onClick={() => setShowMore(v => !v)} aria-expanded={showMore}
+            className="w-full h-12 rounded-2xl border border-white/10 bg-zinc-900 text-gold-brand text-xs font-black uppercase tracking-widest cursor-pointer">
+            {showMore ? 'Show less' : 'More reports'}
+          </button>
+          {showMore && (<>
+          {top}
           {showHelp && !showSuppliers && (
             <div className="boss-card bg-gold-brand/5 border border-gold-brand/20 p-4 flex items-start gap-3">
               <Info className="w-5 h-5 text-gold-brand mt-0.5 shrink-0" />
@@ -991,8 +1017,8 @@ const colorsMap: { [key: string]: string } = {
             <div className="boss-card p-5 flex flex-col justify-between min-h-32 min-w-0" title="What's left after stock costs, expenses and design costs. Green = profit, red = loss.">
               <MoneyHero
                 label="Profit Left"
-                value={formatCurrency(displayNetProfit)}
-                sub={`${displayNetProfit >= 0 ? t(settings.language, 'youKept') : t(settings.language, 'youLost')} • after all costs`}
+                value={noCosts ? '—' : formatCurrency(displayNetProfit)}
+                sub={noCosts ? 'add buying prices in Stock' : `${displayNetProfit >= 0 ? t(settings.language, 'youKept') : t(settings.language, 'youLost')} • after all costs`}
                 tone={displayNetProfit >= 0 ? 'gold' : 'rose'}
                 title={formatCurrency(displayNetProfit)}
               />
@@ -1033,20 +1059,6 @@ const colorsMap: { [key: string]: string } = {
                 </details>
               )}
             </div>
-          </div>
-
-          {/* Credits Ledger — includes till credit sales AND Ababanjibwa Sente book */}
-          <div className="lg:col-span-1">
-            <CreditsLedger 
-              phoneFor={phoneFor}
-              sales={sales}
-              creditPayments={creditPayments}
-              creditEats={creditEats}
-              onPayCreditEat={onPayCreditEat}
-              formatCurrency={formatCurrency}
-              onPayCredit={onPayCredit}
-              triggerToast={triggerToast}
-            />
           </div>
 
           {(() => {
@@ -1508,6 +1520,7 @@ const colorsMap: { [key: string]: string } = {
               )}
             </div>
           </section>
+          </>)}
           {showCustomers && onSaveCustomer && onDeleteCustomer && (
             <Customers
               sales={sales}

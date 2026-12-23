@@ -40,6 +40,8 @@ interface DashboardProps {
   triggerToast: (msg: string, type: 'success' | 'error' | 'info') => void;
   momoTransfers?: MomoTransfer[];
   onShowAllReports?: () => void;
+  /** Everything, or only today's money (the short Money page). */
+  full?: boolean;
 }
 
 export default function Dashboard({ 
@@ -57,6 +59,7 @@ export default function Dashboard({
   triggerToast,
   momoTransfers = [],
   onShowAllReports,
+  full = true,
 }: DashboardProps) {
   const [selectedSaleForModal, setSelectedSaleForModal] = useState<Sale | null>(null);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
@@ -111,6 +114,8 @@ export default function Dashboard({
 
   const grossProfit = todaySalesSum - todayCostSum;
   const netProfit = grossProfit - todayExpensesSum;
+  // With no buying price on anything sold, "profit" would just be the sales again.
+  const profitUnknown = todaySalesSum > 0 && todayCostSum === 0;
 
   const lowStockItems = products.filter(p => p.stockQty <= p.lowStockThreshold && !p.isService);
 
@@ -218,9 +223,9 @@ export default function Dashboard({
         <p className="text-4xl font-black text-white font-display tracking-tight">{formatCurrency(todaySalesSum)}</p>
         <div className="flex items-center gap-4 mt-2">
           <span className="text-xs font-bold text-zinc-400">{todaySales.length} sale{todaySales.length !== 1 ? 's' : ''}</span>
-          <span className={`text-xs font-bold ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+          {!profitUnknown && (<span className={`text-xs font-bold ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
             {netProfit >= 0 ? 'Profit' : 'Loss'}: {formatCurrency(Math.abs(netProfit))}
-          </span>
+          </span>)}
           {lowStockItems.length > 0 && (
             <span className="text-xs font-bold text-amber-400">{lowStockItems.length} low stock</span>
           )}
@@ -240,7 +245,7 @@ export default function Dashboard({
               <h3 className="text-xs font-black text-white uppercase tracking-widest">Day done?</h3>
               <p className="text-xs text-zinc-300 font-bold mt-1 leading-relaxed">
                 Today: {todayAllSales.length} sale{todayAllSales.length !== 1 ? 's' : ''} · {formatCurrency(todaySalesSum)}.
-                {netProfit >= 0 ? ` ${t(settings.language, 'youKept')} ${formatCurrency(netProfit)}.` : ` ${t(settings.language, 'youLost')} ${formatCurrency(-netProfit)}.`} Close the books while it's fresh.
+                {profitUnknown ? '' : netProfit >= 0 ? ` ${t(settings.language, 'youKept')} ${formatCurrency(netProfit)}.` : ` ${t(settings.language, 'youLost')} ${formatCurrency(-netProfit)}.`} Close the books while it's fresh.
               </p>
               <div className="flex gap-2 mt-3">
                 <button type="button" onClick={() => onNavigate('registers')}
@@ -316,7 +321,7 @@ export default function Dashboard({
         <button
           type="button"
           onClick={() => onNavigate('analytics')}
-          aria-label={`Today's profit ${formatCurrency(netProfit)}. After costs and expenses. Go to reports.`}
+          aria-label={profitUnknown ? "Profit needs buying prices. Go to reports." : `Today's profit ${formatCurrency(netProfit)}. After costs and expenses. Go to reports.`}
           className="boss-card border-t-4 border-t-gold-brand p-4 flex flex-col justify-between min-h-36 min-w-0 w-full text-left cursor-pointer active:scale-98 transition-all hover:border-gold-brand/30 group focus-visible:outline-2 focus-visible:outline-gold-brand"
           id="kpi-magoba-profit"
         >
@@ -326,11 +331,15 @@ export default function Dashboard({
           </div>
           <div className="mt-2 min-w-0">
             <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Magoba</p>
+            {profitUnknown ? (
+              <p className="text-sm font-bold text-zinc-300 mt-1 leading-snug">Add buying prices in Stock to see profit</p>
+            ) : (<>
             <p className={`text-lg sm:text-xl font-black font-display truncate tabular-nums ${netProfit >= 0 ? 'text-gold-brand' : 'text-rose-400'}`} title={formatCurrency(netProfit)}>{formatCurrency(netProfit)}</p>
             {/* Profit in words (#17): beginners read "You kept X", not signs. */}
             <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 truncate">
               {netProfit >= 0 ? `${t(settings.language, 'youKept')} ${formatCurrency(netProfit)}` : `${t(settings.language, 'youLost')} ${formatCurrency(-netProfit)}`}
             </p>
+            </>)}
           </div>
         </button>
 
@@ -338,6 +347,7 @@ export default function Dashboard({
 
       {/* Loss/profit drill-down: a bare "Lost 20,000" means nothing without the
           maths. Expandable so beginners see exactly how today added up. */}
+      {full && !profitUnknown && (
       <details className="boss-card p-4" id="profit-breakdown">
         <summary className="text-xs font-black text-gold-brand uppercase tracking-widest cursor-pointer hover:text-gold-light touch-target">
           How did today add up?
@@ -367,8 +377,10 @@ export default function Dashboard({
           ))}
         </div>
       </details>
+      )}
 
-      {hasEatery && (
+      {full && (<>
+      {hasEatery && !(eatery.saleCount > 0 && eatery.foodCost === 0) && (
         <section aria-label="Eatery profit today" id="eatery-day-close"
           className={`boss-card p-5 border-t-4 ${eatery.verdict === 'lost' ? 'border-t-rose-500' : eatery.verdict === 'kept' ? 'border-t-emerald-500' : 'border-t-gold-brand'}`}>
           <div className="flex justify-between items-center gap-2 mb-3">
@@ -633,6 +645,8 @@ export default function Dashboard({
           )}
         </div>
       </section>
+
+      </>)}
 
       {/* RECEIPT MODAL */}
       {selectedSaleForModal && (

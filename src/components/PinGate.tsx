@@ -130,7 +130,7 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
       ) : (
         <>
           <p className="text-xs text-zinc-500 font-bold uppercase tracking-wider mb-2">
-            {stickyName ? `Still ${stickyName} — till PIN opens` : 'Enter your PIN'}
+            {stickyName ? `${stickyName} is still selling` : 'Enter your PIN'}
           </p>
           {lockInfo.rapid && lockInfo.last && !lockInfo.last.reason.startsWith('boot') ? (
             <p className="text-[11px] text-amber-300 font-bold mb-1 max-w-[260px] text-center">
@@ -182,7 +182,7 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
 
       <p className="text-[11px] text-zinc-600 font-bold mt-6 max-w-[260px] text-center leading-relaxed">
         {stickyName
-          ? 'The till PIN opens and keeps selling under this name. Manager powers need their own PIN, typed fresh.'
+          ? 'Type the shop PIN to carry on. Managers use their own PIN for refunds and settings.'
           : 'Your own PIN opens the till and signs you in at once. Forgot it? Ask your manager — PINs can be reset in Settings.'}
       </p>
       <LastCrashNote />

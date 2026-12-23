@@ -1693,6 +1693,8 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const staffPromptedRef = useRef(false);
   useEffect(() => {
     if (authState !== 'ready' || staffName || staffPromptedRef.current) return;
+    // The admin and marketer pages sell nothing.
+    if (window.location.hash === '#admin' || window.location.hash.startsWith('#marketer-')) return;
     // Staff logins replace the free-text prompt with the PIN-checked switcher.
     if (staffConfigured) return;
     staffPromptedRef.current = true;
@@ -3559,6 +3561,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               briefing and setup cards move under the products. They used to push
               the first product a full screen and a half down. */}
           <div className="flex flex-col">
+          {sales.length === 0 && products.length > 0 && cart.length === 0 && (
+            <p className="mb-3 rounded-2xl border border-gold-brand/40 bg-gold-brand/5 px-4 py-3 text-sm font-bold text-white">
+              {settings.language === 'luganda' ? 'Koona + ku ekyo kasitoma ky’agula.' : 'Tap + on what the customer is buying.'}
+            </p>
+          )}
           <div className={products.length > 0 ? 'order-last lg:order-none' : ''}>
           {isOn(settings.features, 'briefing') && sales.length > 0 && (
             <MorningBrief sales={sales} products={products} creditEats={creditEats} pendingCount={pendingCount} lastSyncedAt={lastSyncedAt}
@@ -4090,7 +4097,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             </p>
           </div>
         )}
-        {!installDismissed && activeTab === 'sales' && <InstallApp onClose={dismissInstall} />}
+        {!installDismissed && activeTab === 'sales' && sales.length > 0 && <InstallApp onClose={dismissInstall} />}
         {renderContent()}
       </main>
 

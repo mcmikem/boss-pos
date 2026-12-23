@@ -6,11 +6,14 @@ import { PAYMENT_EVENT, accessUntil, rememberAccessUntil, saveShop, shopId } fro
 import { clearShopData } from '../utils/shopData';
 import { FRESH_KEY } from '../utils/freshSignIn';
 import { askWelcome } from './Welcome';
+import { savedLuganda, saveLuganda } from '../utils/signupLang';
 
 const MODE_KEY = 'boss_pos_signup';
 const BUSINESSES = [
-  ['chapati', '🫓', 'Chapati / rolex'], ['eatery', '☕', 'Snacks / eatery'], ['restaurant', '🍲', 'Restaurant'],
-  ['shop', '🛒', 'Shop'], ['stationery', '🖨️', 'Stationery / print'], ['tailor', '🧵', 'Tailor'], ['salon', '💈', 'Salon / barber'], ['repair', '🔧', 'Repairs'],
+  ['chapati', '🫓', 'Chapati / rolex', 'Chapati / rolex'], ['eatery', '☕', 'Snacks / eatery', 'Emmere ey’amangu'],
+  ['restaurant', '🍲', 'Restaurant', 'Ekirabo ky’emmere'], ['shop', '🛒', 'Shop', 'Edduuka'],
+  ['wholesale', '📦', 'Wholesale / depot', 'Ebyamaguzi ku jjumla'], ['stationery', '🖨️', 'Stationery / print', 'Sitetsoneri'],
+  ['tailor', '🧵', 'Tailor', 'Omutunzi'], ['salon', '💈', 'Salon / barber', 'Saluuni'], ['repair', '🔧', 'Repairs', 'Okuddaabiriza'],
 ];
 
 interface Status {
@@ -51,7 +54,12 @@ function Page({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function SignIn() {
+function SignIn({ month }: { month?: number }) {
+  const [lg, setLg] = useState(savedLuganda);
+  const say = (en: string, luganda: string) => (lg ? luganda : en);
+  const toggle = (
+    <button type="button" onClick={() => { saveLuganda(!lg); setLg(!lg); }} className="block mx-auto h-9 px-5 rounded-full border border-white/10 text-xs font-bold text-gold-brand">{lg ? 'English' : 'Luganda'}</button>
+  );
   const [signingUp, setSigningUp] = useState(true);
   const [form, setForm] = useState({ phone: '', password: '', shopName: '', business: '', pin: '' });
   const [show, setShow] = useState(false);
@@ -64,8 +72,10 @@ function SignIn() {
     setBusy(true);
     setError('');
     try {
-      const session = await call<{ shop: string; token: string; accessUntil: string }>(signingUp ? 'signup' : 'login', form);
+      const session = await call<{ shop: string; token: string; accessUntil: string }>(signingUp ? 'signup' : 'login', { ...form, lang: lg ? 'luganda' : 'english' });
       await clearShopData();
+      // After the wipe, or the first setup screen comes up in English.
+      saveLuganda(lg);
       saveShop(session.shop);
       setAuthToken(session.token);
       rememberAccessUntil(session.accessUntil);
@@ -85,50 +95,63 @@ function SignIn() {
 
   if (signingUp && !form.business) {
     return (
-      <Page title="What is your business?">
-        <p className="text-sm text-zinc-400 text-center">Free for 7 days</p>
+      <Page title={say('What is your business?', 'Okola mulimu ki?')}>
+        {toggle}
+        <p className="text-sm text-zinc-400 text-center">
+          {say('Free for 7 days', 'Bwereere ennaku 7')}
+          {month ? say(`, then ${ugx(month)} a month`, `, oluvannyuma ${ugx(month)} buli mwezi`) : ''}
+        </p>
         <div className="grid grid-cols-2 gap-3">
-          {BUSINESSES.map(([value, icon, label]) => (
+          {BUSINESSES.map(([value, icon, en, luganda]) => (
             <button key={value} onClick={() => set('business')(value)}
-              className="h-24 rounded-2xl border border-white/10 bg-[#111] flex flex-col items-center justify-center gap-1 active:border-gold-brand">
+              className="h-24 last:col-span-2 rounded-2xl border border-white/10 bg-[#111] flex flex-col items-center justify-center gap-1 active:border-gold-brand">
               <span aria-hidden="true" className="text-3xl">{icon}</span>
-              <span className="text-sm font-bold text-white">{label}</span>
+              <span className="text-sm font-bold text-white text-center">{say(en, luganda)}</span>
             </button>
           ))}
         </div>
-        <button className={quiet} onClick={() => setSigningUp(false)}>I already have an account</button>
+        <button className={quiet} onClick={() => setSigningUp(false)}>{say('I already have an account', 'Nnina akawunti')}</button>
       </Page>
     );
   }
 
   const label = 'block text-sm font-bold text-zinc-300 mb-1';
+  const help = 'block text-xs text-zinc-500 mb-1';
   return (
-    <Page title={signingUp ? 'Create your shop' : 'Log in'}>
+    <Page title={signingUp ? say('Create your shop', 'Ggulawo edduuka lyo') : say('Log in', 'Yingira')}>
+      {toggle}
       <form onSubmit={submit} className="space-y-3">
         {signingUp && (
-          <label className="block"><span className={label}>Business name</span>
+          <label className="block"><span className={label}>{say('Business name', 'Erinnya lya bizinensi')}</span>
             <input className={field} aria-label="Business name" value={form.shopName} onChange={(e) => set('shopName')(e.target.value)} maxLength={60} required />
           </label>
         )}
-        <label className="block"><span className={label}>Phone number</span>
+        <label className="block"><span className={label}>{say('Phone number', 'Ennamba y’essimu')}</span>
           <input className={field} aria-label="Phone number" placeholder="07…" type="tel" autoComplete="username" value={form.phone} onChange={(e) => set('phone')(e.target.value)} required />
         </label>
-        <label className="block"><span className={label}>Password{signingUp && ' (6 letters or numbers)'}</span>
+        <label className="block"><span className={label}>{say('Password', 'Ekigambo eky’ekyama')}</span>
+          {signingUp && <span className={help}>{say('For a new phone. 6 or more letters or numbers.', 'Kya ssimu mpya. Ennukuta oba namba 6 oba okusingawo.')}</span>}
           <span className="flex gap-2">
             <input className={field} aria-label="Password" type={show ? 'text' : 'password'} autoComplete={signingUp ? 'new-password' : 'current-password'} value={form.password} onChange={(e) => set('password')(e.target.value)} required />
-            <button type="button" onClick={() => setShow(!show)} className="h-12 px-3 rounded-xl border border-white/10 text-xs font-bold text-zinc-300">{show ? 'Hide' : 'Show'}</button>
+            <button type="button" onClick={() => setShow(!show)} className="h-12 px-3 rounded-xl border border-white/10 text-xs font-bold text-zinc-300">{show ? say('Hide', 'Kweka') : say('Show', 'Laba')}</button>
           </span>
         </label>
         {signingUp && (
-          <label className="block"><span className={label}>PIN to open the till (4 numbers)</span>
+          <label className="block"><span className={label}>{say('PIN (4 numbers)', 'PIN (namba 4)')}</span>
+            <span className={help}>{say('To open the till every day.', 'Ya kuggulawo till buli lunaku.')}</span>
             <input className={field} aria-label="4-digit till PIN" inputMode="numeric" autoComplete="off" maxLength={4} pattern="\d{4}" value={form.pin} onChange={(e) => set('pin')(e.target.value.replace(/\D/g, ''))} required />
           </label>
         )}
         {error && <p role="alert" className="text-sm text-rose-400">{error}</p>}
-        <button className={primary} disabled={busy}>{busy ? 'Please wait…' : signingUp ? 'Start free' : 'Log in'}</button>
+        <button className={primary} disabled={busy}>{busy ? say('Please wait…', 'Lindako…') : signingUp ? say('Start free', 'Tandika ku bwereere') : say('Log in', 'Yingira')}</button>
       </form>
+      {!signingUp && (
+        <a className={`${quiet} flex items-center justify-center`} href="https://wa.me/256727790003?text=I%20forgot%20my%20Boss%20POS%20password" target="_blank" rel="noopener noreferrer">
+          {say('Forgot password? WhatsApp us', 'Weerabidde? Tuwandiikire ku WhatsApp')}
+        </a>
+      )}
       <button className={quiet} onClick={() => { setError(''); if (signingUp) set('business')(''); else setSigningUp(true); }}>
-        {signingUp ? 'Back' : 'New here? Start free'}
+        {signingUp ? say('Back', 'Ddayo') : say('New here? Start free', 'Oli mupya? Tandika')}
       </button>
     </Page>
   );
@@ -221,6 +244,7 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [until, setUntil] = useState(accessUntil);
   const [paying, setPaying] = useState(false);
+  const [month, setMonth] = useState<number>();
 
   // Set while the shop waits on a payment, so only that wait closes the screen:
   // someone paying early keeps it open.
@@ -238,8 +262,9 @@ export default function AccountGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (mode !== 'checking') return;
-    call<{ enabled: boolean }>('config')
-      .then(({ enabled }) => {
+    call<{ enabled: boolean; month?: number }>('config')
+      .then(({ enabled, month }) => {
+        setMonth(month);
         if (!enabled) localStorage.setItem(MODE_KEY, 'off');
         setMode(enabled ? 'auth' : 'app');
       })
@@ -261,8 +286,11 @@ export default function AccountGate({ children }: { children: ReactNode }) {
     };
   }, [refresh]);
 
+  // The admin console and the marketer page have their own secrets, not a shop
+  // log in, so neither the sign-up screen nor the pay screen may cover them.
+  if (window.location.hash === '#admin' || window.location.hash.startsWith('#marketer-')) return <>{children}</>;
   if (mode === 'checking') return <Page title="Opening…">{null}</Page>;
-  if (mode === 'auth') return <SignIn />;
+  if (mode === 'auth') return <SignIn month={month} />;
   // Checked against the saved date too, so switching off the internet does not
   // keep an ended shop selling.
   const lapsed = !!shopId() && until > 0 && Date.now() > until;

@@ -137,7 +137,16 @@ shopRouting.use(asHandler(async (req, res, next) => {
   runInShop(shopId, next);
 }));
 
-shopRouting.get('/api/account/config', (req, res) => res.json({ enabled: signupEnabled(), trialDays: TRIAL_DAYS }));
+shopRouting.get('/api/account/config', asHandler(async (req, res) => {
+  // The sign-up screen names the price this new shop would really pay.
+  let month = PRICE.month;
+  if (signupEnabled()) {
+    await initPromise;
+    const [{ n }] = await mainSql`SELECT COUNT(*)::int AS n FROM accounts`;
+    if (n < FOUNDING_SHOPS) month = PRICE.foundingMonth;
+  }
+  res.json({ enabled: signupEnabled(), trialDays: TRIAL_DAYS, month });
+}));
 
 shopRouting.use('/api/account', (req, res, next) => (signupEnabled() ? next() : res.status(404).json({ error: 'Not found' })));
 
@@ -204,7 +213,7 @@ shopRouting.post('/api/account/signup', asHandler(async (req, res) => {
     await runInShop(id, async () => {
       for (const [key, value] of Object.entries({
         pinHash, shopName, ownerPhone: phone, trades: JSON.stringify(BUSINESS_TRADES[business]),
-        themeId: 'gold', defaultPaymentMethod: 'Cash',
+        themeId: 'gold', defaultPaymentMethod: 'Cash', language: b.lang === 'luganda' ? 'luganda' : 'english',
         ...(BUSINESS_AREAS[business] ? { [BUSINESS_AREAS[business]]: 'true' } : {}),
       })) {
         await sql`INSERT INTO settings (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO UPDATE SET value=${value}`;
@@ -1217,12 +1226,12 @@ async function batchUpsert(table, idColumn, columns, rows) {
 async function nextOrderNumberValue() {
   const existing = await sql`SELECT value FROM settings WHERE key='orderCounter'`;
   if (existing.length === 0) {
-    const m = await sql`SELECT COALESCE(MAX((regexp_match(ordernumber, '#\\s*(\\d+)'))[1]::int), 8492) AS m FROM sales`;
-    const base = m.length && m[0].m ? m[0].m : 8492;
+    const m = await sql`SELECT COALESCE(MAX((regexp_match(ordernumber, '#\\s*(\\d+)'))[1]::int), 0) AS m FROM sales`;
+    const base = m.length && m[0].m ? m[0].m : 0;
     await sql`INSERT INTO settings (key, value) VALUES ('orderCounter', ${String(base)}) ON CONFLICT (key) DO NOTHING`;
   }
   const n = await sql`UPDATE settings SET value = (value::int) + 1 WHERE key='orderCounter' RETURNING (value::int) AS n`;
-  return n.length ? n[0].n : 8493;
+  return n.length ? n[0].n : 1;
 }
 
 // Same server-side counter approach for purchase orders so two tills raising
@@ -8010,6 +8019,24 @@ async function recordShopPayment(tenantId, amount, method, reference) {
   } catch (e) { console.error('Commission accrual failed:', e.message); }
   return paymentId;
 }
+
+// POST /api/admin/shop/:tenantId/password - an owner who forgot their password
+// gets a new one. It is shown once, to the super admin, who must send it only to
+// the phone number on the account. Only the hash is stored or logged.
+app.post('/api/admin/shop/:tenantId/password', requireSuperAdmin, asHandler(async (req, res) => {
+  if (!signupEnabled()) return res.status(404).json({ error: 'Shop log ins are not switched on here' });
+  await initPromise;
+  const [account] = await mainSql`SELECT id, phone FROM accounts WHERE id=${String(req.params.tenantId)}`;
+  if (!account) return res.status(404).json({ error: 'This shop has no log in account' });
+  // Digits only: it is read out or typed on a small phone.
+  const password = String(randomInt(10_000_000, 100_000_000));
+  await mainSql`UPDATE accounts SET password_hash=${await newPasswordHash(password)} WHERE id=${account.id}`;
+  // Their wrong guesses must not keep the new password locked out.
+  await mainSql`DELETE FROM auth_attempts WHERE id=${`login:${account.phone}`}`;
+  accountCache.delete(account.id);
+  await audit('admin.password', `Reset the log in password for ${account.id}`);
+  res.json({ phone: account.phone, password });
+}));
 
 // POST /api/admin/shop/:tenantId/payment - record manual payment (super admin)
 // Side effect: auto-accrues the referrer's commission cut (if the shop was
