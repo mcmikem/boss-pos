@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import type { Sale, Expense, Product, Supplier, SupplierPrice, CreditPayment, StoreSettings, DesignOrder, SaleItem, MomoTransfer, CreditEat } from '../types';
 import { t } from '../utils/i18n';
-import { supplierDrift, moneyOutByCategory, tenderByCategory, drawerExpensesByCategory, getOpeningCapital, computeDayCash, type DayCashInput } from '../utils/cashflow';
+import { supplierDrift, moneyOutByCategory, tenderByCategory, drawerExpensesByCategory, withGeneralSpend, getOpeningCapital, computeDayCash, type DayCashInput } from '../utils/cashflow';
 import { applySupplierPricesToRecipes } from '../utils/recipe';
 import CreditsLedger from './CreditsLedger';
 import Customers from './Customers';
@@ -476,7 +476,7 @@ export default function Analytics({
         topName = cat;
       }
     });
-    return { name: topName, amount: topVal };
+    return { name: topName, amount: Math.max(0, topVal) };
   }, [categoryBreakdown]);
 
   const productProfitability = useMemo(() => {
@@ -657,10 +657,14 @@ const colorsMap: { [key: string]: string } = {
     // Money taken in that nobody has said where it went.
     const cats = Array.from(new Set((products || []).map(p => p.category).filter(Boolean))) as string[];
     let collected = 0; let unassigned = 0;
-    for (const cat of cats.length ? cats : ['General']) {
+    const depts = cats.length ? cats : ['General'];
+    const spentByDept = withGeneralSpend(drawerExpensesByCategory(expenses || [], key), depts.map(name => ({
+      name, room: getOpeningCapital(key, name, eodCapital || {}) + (tenderByCategory(sales || [], products || [], key)[name]?.cash || 0),
+    })));
+    for (const cat of depts) {
       const tender = tenderByCategory(sales || [], products || [], key)[cat] || { cash: 0, momo: 0 };
       const moved = moneyOutByCategory(momoTransfers || [], key)[cat] || { float: 0, cash: 0, owner: 0, bank: 0 };
-      const drawerSpend = drawerExpensesByCategory(expenses || [], key)[cat] || 0;
+      const drawerSpend = spentByDept[cat] || 0;
       const opening = getOpeningCapital(key, cat, eodCapital || {});
       const r = computeDayCash({
         category: cat, dayKey: key,
@@ -892,6 +896,7 @@ const colorsMap: { [key: string]: string } = {
             expenseCategories={expenseCategories}
             triggerToast={triggerToast}
             momoTransfers={momoTransfers}
+            creditPayments={creditPayments}
           />
           {/* Credits Ledger — includes till credit sales AND Ababanjibwa Sente book */}
           <div className="lg:col-span-1">
@@ -989,14 +994,14 @@ const colorsMap: { [key: string]: string } = {
           })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4" id="tour-stats-grid">
-            <div className="sm:col-span-2 boss-card border-l-4 border-l-gold-brand p-5 flex flex-col justify-between min-h-32 min-w-0" title="Category that sold the most money in this period">
+            {topCategory.amount > 0 && <div className="sm:col-span-2 boss-card border-l-4 border-l-gold-brand p-5 flex flex-col justify-between min-h-32 min-w-0" title="Category that sold the most money in this period">
               <span className="text-xs font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-1">Top Category ({timeFilter}) <Info className="w-3 h-3 text-zinc-600" /></span>
               <div className="flex items-center justify-between gap-2 mt-1 min-w-0">
                 <h3 className="text-2xl font-black text-gold-brand uppercase font-display truncate tabular-nums" title={topCategory.name}>{topCategory.name}</h3>
                 <TrendingUp className="w-6 h-6 text-gold-brand shrink-0" />
               </div>
               <p className="text-xs text-zinc-400 font-bold uppercase truncate tabular-nums">Sales: {formatCurrency(topCategory.amount)}</p>
-            </div>
+            </div>}
             <div className="boss-card p-5 flex flex-col justify-between min-h-32 min-w-0" title="All money from sales in this period (before costs). Swipe Daily/Weekly/Monthly to change period.">
               <MoneyHero
                 label={LABELS.moneyIn}
@@ -1005,7 +1010,7 @@ const colorsMap: { [key: string]: string } = {
                 tone="white"
                 title={formatCurrency(displayIncome)}
               />
-              {revenueDeltaPct !== null && (
+              {revenueDeltaPct !== null && revenue > 0 && (
                 <p className={`text-xs font-black uppercase mt-1 truncate tabular-nums ${revenueDeltaPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                   {revenueDeltaPct >= 0 ? '▲' : '▼'} {Math.abs(revenueDeltaPct)}% vs previous {timeFilter === 'Daily' ? 'day' : timeFilter === 'Weekly' ? 'week' : 'month'}
                 </p>
@@ -1102,7 +1107,9 @@ const colorsMap: { [key: string]: string } = {
                 <TrendingUp className="w-4 h-4 text-gold-brand" />
               </div>
             </div>
-            {timeFilter === 'Daily' ? (
+            {(timeFilter === 'Daily' ? hourlyValues : (chartMetric === 'profit' ? dailyProfitSeries : dailySeries).map(d => d.val)).every(v => !v) ? (
+              <p className="text-xs text-zinc-500 font-bold text-center py-4">No sales in this period yet.</p>
+            ) : timeFilter === 'Daily' ? (
               <div className="relative h-44 w-full bg-[#0A0A0A] p-4 border border-white/5 rounded-2xl overflow-hidden">
                 <svg className="w-full h-full" viewBox="0 0 400 150" preserveAspectRatio="none">
                   <defs>

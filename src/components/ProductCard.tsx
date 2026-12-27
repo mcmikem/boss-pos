@@ -65,7 +65,6 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
   const cartItem = cartLines.find(item => !item.variantId);
   const inCart = cartQty > 0;
   const catVis = CATEGORY_VISUALS[product.category] || DEFAULT_CATEGORY_VISUAL;
-  const CatIcon = catVis.icon;
   const isEatery = product.category === 'Eatery' || product.category === 'Drinks';
   const effCost = isEatery ? effectiveCost(product) : product.cost;
   // A range of prices needs a range of margins. Using the base price alone
@@ -85,6 +84,20 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
     }
     onAddToCart(product);
   };
+
+  // Without a photo the star shares the footer row, so the card stays short.
+  const pinButton = onTogglePin && (
+            <button onClick={(e) => { e.stopPropagation(); onTogglePin(product.id); }}
+              onKeyDown={(e) => e.stopPropagation()}
+              aria-label={pinned ? 'Unpin from fast sellers' : 'Pin as fast seller'}
+              aria-pressed={!!pinned}
+              title={pinned ? 'Unpin from fast sellers' : 'Pin as fast seller'}
+              className={`shrink-0 w-9 h-9 -mt-0.5 -mr-0.5 rounded-lg border flex items-center justify-center transition-all active:scale-90 cursor-pointer ${
+                pinned ? 'bg-gold-brand border-black/20 text-black' : 'bg-white/5 border-white/10 text-zinc-500 hover:text-gold-brand'
+              }`}>
+              <Star className={`w-4 h-4 ${pinned ? 'fill-black' : ''}`} />
+            </button>
+  );
 
   if (compact) {
     return (
@@ -128,15 +141,13 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
             : 'border-white/5 hover:border-gold-brand/30'
         }`}
       >
-        <div className="relative w-full" style={{ paddingTop: '82%' }}>
+        <div className="relative w-full" style={product.imageUrl ? { paddingTop: '82%' } : { height: 44 }}>
           {product.imageUrl ? (
             <img referrerPolicy="no-referrer" src={product.imageUrl} alt=""
               className="absolute inset-0 w-full h-full object-cover"
               onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }} />
           ) : (
-            <div className={`absolute inset-0 w-full h-full bg-gradient-to-br ${catVis.gradient} flex items-center justify-center`}>
-              <CatIcon className="w-12 h-12 sm:w-14 sm:h-14 opacity-80 drop-shadow-lg" />
-            </div>
+            <div className={`absolute inset-0 w-full h-full bg-gradient-to-br ${catVis.gradient} flex items-center justify-center`}></div>
           )}
           {isOutOfStock ? (
             <div className="photo-badge absolute top-2 right-2 bg-black/70 backdrop-blur-md text-rose-300 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-white/15 shadow-md uppercase tracking-[0.08em] leading-none">Sold out</div>
@@ -194,15 +205,13 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
     >
       {/* 4:3 photo (not square): price already lives on the image, so a
           shorter card fits more items per screen and survives big keyboards. */}
-      <div className="relative w-full" style={{ paddingTop: '82%', backgroundImage: `linear-gradient(to bottom right, ${catVis.gradient.replace(/from-|via-|to-|\/.*/g, '').trim()})` }}>
+      <div className="relative w-full" style={{ ...(product.imageUrl ? { paddingTop: '82%' } : { height: 44 }), backgroundImage: `linear-gradient(to bottom right, ${catVis.gradient.replace(/from-|via-|to-|\/.*/g, '').trim()})` }}>
         {product.imageUrl ? (
           <img referrerPolicy="no-referrer" src={product.imageUrl} alt={product.name}
             className="absolute inset-0 w-full h-full object-cover"
             onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }} />
         ) : (
-          <div className={`absolute inset-0 w-full h-full bg-gradient-to-br ${catVis.gradient} flex items-center justify-center`}>
-                              <CatIcon className="w-12 h-12 sm:w-14 sm:h-14 opacity-80 drop-shadow-lg" />
-                            </div>
+          <div className={`absolute inset-0 w-full h-full bg-gradient-to-br ${catVis.gradient} flex items-center justify-center`}></div>
         )}
         {/* Mistake 1 fix: badges sit on ANY product photo (dark, bright, busy), so
             they get a solid container + outline + shadow — never bare text/icons
@@ -240,22 +249,12 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
               32px target inside the card's add-to-cart area: a near-miss rang
               the item up, and a thumb reaching for the top-left corner of a
               phone is exactly where it was. */}
-          {onTogglePin && (
-            <button onClick={(e) => { e.stopPropagation(); onTogglePin(product.id); }}
-              onKeyDown={(e) => e.stopPropagation()}
-              aria-label={pinned ? 'Unpin from fast sellers' : 'Pin as fast seller'}
-              aria-pressed={!!pinned}
-              title={pinned ? 'Unpin from fast sellers' : 'Pin as fast seller'}
-              className={`shrink-0 w-9 h-9 -mt-0.5 -mr-0.5 rounded-lg border flex items-center justify-center transition-all active:scale-90 cursor-pointer ${
-                pinned ? 'bg-gold-brand border-black/20 text-black' : 'bg-white/5 border-white/10 text-zinc-500 hover:text-gold-brand'
-              }`}>
-              <Star className={`w-4 h-4 ${pinned ? 'fill-black' : ''}`} />
-            </button>
-          )}
+          {product.imageUrl && pinButton}
         </div>
         {/* Price is on the photo now — this row keeps only the trust signal
             (stock / margin / cost) + the tap target, so nothing truncates. */}
         <div className="flex items-center justify-between mt-auto gap-1">
+          {!product.imageUrl && pinButton}
           <div className="min-w-0 flex-1">
             {isLowStock && !isOutOfStock && !product.isService ? (
               <p className="text-[11px] font-semibold text-amber-400/90 mt-0.5 truncate">Only {product.stockQty} left</p>

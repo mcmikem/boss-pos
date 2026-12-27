@@ -439,6 +439,27 @@ export function drawerExpensesByCategory(expenses: Expense[], dayKey: string): R
   return map;
 }
 
+// Spending filed under no department ("General") still left the drawer. It comes
+// off the departments holding the most cash first, so the whole-shop figure and
+// the department lines still add up.
+export function withGeneralSpend(spend: Record<string, number>, rooms: { name: string; room: number }[]): Record<string, number> {
+  if (rooms.length === 0) return spend;
+  const names = new Set(rooms.map((r) => r.name));
+  const out: Record<string, number> = {};
+  let general = 0;
+  for (const [name, amount] of Object.entries(spend)) {
+    if (names.has(name)) out[name] = amount;
+    else general += amount;
+  }
+  const order = [...rooms].sort((a, b) => b.room - a.room);
+  for (const r of order) {
+    const take = Math.min(general, Math.max(0, r.room - (out[r.name] || 0)));
+    if (take > 0) { out[r.name] = (out[r.name] || 0) + take; general -= take; }
+  }
+  if (general > 0) out[order[0].name] = (out[order[0].name] || 0) + general;
+  return out;
+}
+
 // ---- Production guard: can't sell what the kitchen never made ----
 
 export interface MissingProduction {

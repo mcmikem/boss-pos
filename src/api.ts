@@ -1893,6 +1893,7 @@ export interface BootData {
   expensesTruncated?: boolean;
   // Tables the server omitted because this session is not a manager. The empty
   // arrays above are stand-ins, NOT "nothing happened" — the screen must say so.
+  drawerCollections?: CreditPayment[];
   managerOnlyHidden?: string[];
 }
 

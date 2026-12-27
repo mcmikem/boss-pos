@@ -24,6 +24,11 @@ interface Props {
   /** How the figure that should be there is made up. */
   startOfDay: number;
   cashSales: number;
+  debtsPaid?: number;
+  /** Debts paid today by mobile money: not in the drawer. */
+  debtsPaidPhone?: number;
+  /** Counted minus expected, once the day is closed on this phone. */
+  difference?: number | null;
   spent: number;
   movedEarlier: number;
   closedAt: string | null;
@@ -50,7 +55,7 @@ const PLACES: Record<MoneyPlace, { label: string; Icon: typeof Crown }> = {
   manager: { label: 'Manager', Icon: Users },
 };
 
-export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, places, managers, ownerName, canKeep, areas, area, onArea, startOfDay, cashSales, spent, movedEarlier, closedAt, formatCurrency, onFinish, jobs, onDetails, onShare, onReopen, children }: Props) {
+export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, places, managers, ownerName, canKeep, areas, area, onArea, startOfDay, cashSales, debtsPaid = 0, debtsPaidPhone = 0, difference: closedDifference = null, spent, movedEarlier, closedAt, formatCurrency, onFinish, jobs, onDetails, onShare, onReopen, children }: Props) {
   const [counted, setCounted] = useState('');
   const [keep, setKeep] = useState('');
   const [amounts, setAmounts] = useState<Partial<Record<MoneyPlace, string>>>({});
@@ -88,6 +93,9 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
         <h2 className="text-2xl font-black text-white">Day closed</h2>
         {chips}
         <p className="text-base text-zinc-300">You sold {formatCurrency(soldToday)}</p>
+        {!blind && closedDifference != null && closedDifference !== 0 && (
+          <p className="text-lg font-black text-rose-400">{formatCurrency(Math.abs(closedDifference))} {closedDifference < 0 ? 'missing' : 'extra'}</p>
+        )}
         {onShare && <button onClick={onShare} className="w-full h-14 rounded-2xl bg-emerald-500 text-black text-base font-black">Send to owner on WhatsApp</button>}
         <button onClick={onDetails} className="w-full h-11 text-sm font-bold text-zinc-400">Details</button>
         <button onClick={onReopen} className="w-full h-11 text-sm font-bold text-zinc-500">Open the day again</button>
@@ -100,9 +108,10 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
       <h2 className="text-2xl font-black text-white">Close the day</h2>
       {chips}
       <div className={card}>
-        <p className="text-sm text-zinc-400">Sold today</p>
+        <p className="text-sm text-zinc-400">Sold today (not on credit)</p>
         <p className="text-3xl font-black text-gold-brand tabular-nums">{formatCurrency(soldToday)}</p>
         {onPhone > 0 && <p className="text-sm text-zinc-400">{formatCurrency(onPhone)} of it on mobile money</p>}
+        {debtsPaidPhone > 0 && <p className="text-sm text-zinc-400">{formatCurrency(debtsPaidPhone)} of old debts paid on mobile money</p>}
       </div>
       {children}
       <div className={card}>
@@ -112,6 +121,7 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
             <p className="text-sm text-zinc-400">You should have <b className="text-white">{formatCurrency(shouldHave)}</b></p>
             <p className="text-xs text-zinc-500 mb-2">
               Start of day {formatCurrency(startOfDay)} + cash sales {formatCurrency(cashSales)}
+              {debtsPaid > 0 && ` + debts paid ${formatCurrency(debtsPaid)}`}
               {spent > 0 && ` − spending ${formatCurrency(spent)}`}
               {movedEarlier > 0 && ` − already moved ${formatCurrency(movedEarlier)}`}
             </p>

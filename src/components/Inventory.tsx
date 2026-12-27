@@ -773,7 +773,7 @@ export default function Inventory({
       <>
       <section className="flex flex-col sm:flex-row gap-4 justify-between sm:items-center">
         <div className="relative flex-1">
-          <input type="text" placeholder="Search name, category, supplier, barcode…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+          <input type="text" placeholder="Search stock" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
             aria-label="Search stock by name, category, supplier, or barcode"
             className="w-full bg-[#141414] border border-white/5 text-gold-light focus:border-gold-brand focus:ring-1 focus:ring-gold-brand h-12 pl-11 pr-4 rounded-2xl !text-base transition-all outline-none" />
           <Search className="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500" />
@@ -782,7 +782,12 @@ export default function Inventory({
             and the expiry filter were clipped off a 360px phone with no way to
             reach them. Count is the stocktake. */}
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap shrink-0">
-          <button onClick={() => { setQuickMode(true); setIsAddingNew(true); }} id="tour-add-product"
+          <button onClick={() => {
+            const counts = new Map<string, number>();
+            products.forEach(pr => counts.set(pr.category, (counts.get(pr.category) || 0) + 1));
+            const usual = [...counts].sort((a, b) => b[1] - a[1]).map(([c]) => c).find(c => categoriesList.includes(c));
+            if (usual && !newName) setNewCategory(usual);
+            setQuickMode(true); setIsAddingNew(true); }} id="tour-add-product"
             className="h-12 px-5 rounded-2xl bg-gold-brand text-black text-xs font-black uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer">
             <Plus className="w-4 h-4" /> Add item
           </button>
@@ -947,7 +952,7 @@ export default function Inventory({
                     <p className="text-xs text-zinc-500 font-medium mt-0.5 truncate">
                       {product.category} •{' '}
                       {product.isService ? (
-                        <span className="text-zinc-400">Service — no stock</span>
+                        <span className="text-zinc-400">Service</span>
                       ) : isOutOfStock ? (
                         <span className="text-rose-400 font-semibold">Sold out</span>
                       ) : isLowStock ? (
@@ -973,8 +978,10 @@ export default function Inventory({
                   <div>
                     <p className="text-[9px] uppercase tracking-widest text-zinc-600 font-black leading-none">Price</p>
                     <p className="text-[13px] font-bold text-zinc-100 font-display tabular-nums">{formatCurrency(product.price)}</p>
+                    {effectiveCost(product) > 0 && (<>
                     <p className="text-[9px] uppercase tracking-widest text-zinc-600 font-black leading-none mt-1">{product.recipe ? 'Recipe cost' : 'Cost'}</p>
                     <p className="text-[11px] text-zinc-500 font-medium mt-0.5 tabular-nums">{formatCurrency(effectiveCost(product))}</p>
+                    </>)}
                       {(() => {
                       const best = bestQuoteFor(supplierPrices, product.id);
                       return best ? (
@@ -1385,7 +1392,7 @@ export default function Inventory({
 
             <div className="pt-4 flex gap-3">
               <button onClick={() => setIsAddingNew(false)} className="flex-1 h-11 border border-zinc-800 hover:bg-zinc-900 text-zinc-400 font-bold uppercase tracking-wider text-xs rounded-xl">Cancel</button>
-              <button onClick={handleCreateProduct} className="flex-1 h-11 bg-gold-brand hover:bg-gold-medium text-black font-black uppercase tracking-widest text-xs rounded-xl shadow-lg">Add Product</button>
+              {!quickMode && <button onClick={handleCreateProduct} className="flex-1 h-11 bg-gold-brand hover:bg-gold-medium text-black font-black uppercase tracking-widest text-xs rounded-xl shadow-lg">Add Product</button>}
             </div>
           </div>
         </div>

@@ -15,7 +15,7 @@ import { DebtMethodPicker } from './CreditsLedger';
 import { isDailyMakeCategory, CATEGORY_WORKFLOW_HINT } from '../utils/dailyMake';
 import {
   computeDayCash, getOpeningCapital, getClosingCapital, setClosingCapital,
-  collectedByCategory, collectionsByCategory, moneyOutByCategory, drawerExpensesByCategory, buildTheftFlags, voidsOnDay,
+  collectedByCategory, collectionsByCategory, moneyOutByCategory, drawerExpensesByCategory, withGeneralSpend, buildTheftFlags, voidsOnDay,
   prevDayKey, openingForDay, tenderByCategory, momoExpensesByCategory, openingPhoneFor,
   type TheftFlag, type DayCashResult,
 } from '../utils/cashflow';
@@ -831,11 +831,23 @@ export default function CategoryRegister({
 
   // Smart drawer equation: opening (yesterday's capital carried forward) +
   // collected − drawer expenses − moved out − closing = unaccounted (FLAG).
-  const drawerExpensesToday = useMemo(() => drawerExpensesByCategory(expenses, todayKey), [expenses, todayKey]);
   // Tender + phone-money buckets, hoisted above every equation that reads
   // them (reading earlier is a TDZ crash — seen live on the Close page).
   const tenderToday = useMemo(() => tenderByCategory(sales, products, todayStrKey), [sales, products, todayStrKey]);
   const momoExpToday = useMemo(() => momoExpensesByCategory(expenses, todayStrKey), [expenses, todayStrKey]);
+  const drawerExpensesToday = useMemo(() => {
+    // Close day's own moves are left out, so finishing does not reshuffle the spending.
+    const earlier = moneyOutByCategory(momoTransfers.filter((m) => m.comment !== 'Close day'), todayKey);
+    return withGeneralSpend(drawerExpensesByCategory(expenses, todayKey), segments.map((cat) => {
+      const m = earlier[cat];
+      return {
+        name: cat,
+        room: getOpeningCapital(todayKey, cat, eodCapital) + (tenderToday[cat]?.cash || 0)
+          + (todayCollectionsByCategory[cat]?.cash || 0)
+          - (m ? m.float + m.cash + m.owner + m.manager + m.bank : 0),
+      };
+    }));
+  }, [expenses, todayKey, segments, momoTransfers, eodCapital, tenderToday, todayCollectionsByCategory]);
   const phoneOpening = useMemo(
     () => openingPhoneFor(sales, products, momoTransfers, expenses, todayKey),
     [sales, products, momoTransfers, expenses, todayKey],
@@ -1408,7 +1420,10 @@ export default function CategoryRegister({
         soldToday={soldIn} onPhone={phoneIn}
         shouldHave={drawerLines.reduce((a, l) => a + l.drawer, 0)}
         startOfDay={total((c) => getOpeningCapital(todayKey, c, eodCapital))} cashSales={Math.max(0, soldIn - phoneIn)}
+        debtsPaid={total((c) => todayCollectionsByCategory[c]?.cash || 0)}
         spent={total((c) => drawerExpensesToday[c] || 0)}
+        debtsPaidPhone={total((c) => todayCollectionsByCategory[c]?.momo || 0)}
+        difference={inArea.length > 0 && inArea.every((d) => d.variance != null) ? inArea.reduce((a, d) => a + (d.variance || 0), 0) : null}
         movedEarlier={total(movedToday)}
         canKeep={closeOn.keep}
         areas={areaNames} area={simpleArea}

@@ -922,7 +922,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     // Queued collections are already announced on this phone; without the hold
     // a boot would print those lines back into the book as unpaid.
     const queuedCredit = pendingCreditWrites();
-    setCreditPayments(holdPendingCreditPayments(d.creditPayments, queuedCredit));
+    setCreditPayments(holdPendingCreditPayments(d.managerOnlyHidden?.includes('creditPayments') ? (d.drawerCollections || []) : d.creditPayments, queuedCredit));
     setCreditEats(holdPendingCreditEats(d.creditEats, queuedCredit));
     setCustomers(d.customers || []);
     setProductionRegisters(d.productionRegisters);
@@ -3566,7 +3566,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               {settings.language === 'luganda' ? 'Koona + ku ekyo kasitoma ky’agula.' : 'Tap + on what the customer is buying.'}
             </p>
           )}
-          <div className={products.length > 0 ? 'order-last lg:order-none' : ''}>
+          <div className={products.length > 0 ? 'order-last' : ''}>
           {isOn(settings.features, 'briefing') && sales.length > 0 && (
             <MorningBrief sales={sales} products={products} creditEats={creditEats} pendingCount={pendingCount} lastSyncedAt={lastSyncedAt}
               formatCurrency={formatCurrency} onNavigate={(t) => setActiveTab(t)} onSync={handleForceSync}
@@ -3975,7 +3975,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           {cart.length > 0 && (
             <button onClick={() => setActiveTab('sales')} title="Go to cart"
               aria-label={`Cart total ${formatCurrency(cart.reduce((s, i) => s + i.lineTotal, 0))}. Go to sell screen.`}
-              className="text-[8px] bg-gold-brand/10 text-gold-brand font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-gold-brand/30 hover:bg-gold-brand/20 transition-all cursor-pointer tabular-nums">
+              className="hidden sm:inline-block text-[8px] bg-gold-brand/10 text-gold-brand font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-gold-brand/30 hover:bg-gold-brand/20 transition-all cursor-pointer tabular-nums">
               Cart • {formatCurrency(cart.reduce((s, i) => s + i.lineTotal, 0))}
             </button>
           )}
@@ -4097,8 +4097,8 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             </p>
           </div>
         )}
-        {!installDismissed && activeTab === 'sales' && sales.length > 0 && <InstallApp onClose={dismissInstall} />}
         {renderContent()}
+        {!installDismissed && activeTab === 'sales' && sales.length > 0 && <InstallApp onClose={dismissInstall} />}
       </main>
 
       {updateAvailable && (
@@ -4492,10 +4492,13 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {/* Upkeep tools live behind "More settings"; a waiting update still shows. */}
+            {(updateAvailable || showAdvancedSettings || (staffConfigured && !isManager)) && (
             <button onClick={handleCheckUpdate} disabled={updatingApp}
               className="w-full h-10 mb-4 bg-gold-brand/10 border border-gold-brand/30 text-gold-brand rounded-xl text-xs font-black uppercase tracking-wider hover:bg-gold-brand/20 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60">
               <RefreshCw className={`w-4 h-4 ${updatingApp ? 'animate-spin' : ''}`} /> {updatingApp ? 'Checking…' : 'Update app to newest version'}
             </button>
+            )}
             <div className="space-y-4 flex-1 min-h-0 overflow-y-auto pr-1">
               {staffConfigured && !isManager ? (
                 // Sellers get a limited Settings: accounts are created by a
@@ -5088,9 +5091,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                       // identical rows and a PIN button on each.
                       const twin = staffList.find(o => o.id !== s.id && o.name.trim().toLowerCase() === s.name.trim().toLowerCase());
                       return (
-                      <div key={s.id} className="flex items-center gap-2 bg-[#0A0A0A] border border-white/5 rounded-xl px-3 py-2">
+                      <div key={s.id} className="flex flex-wrap items-center gap-2 bg-[#0A0A0A] border border-white/5 rounded-xl px-3 py-2">
                         <span className={`w-1.5 h-1.5 rounded-full ${s.active ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
-                        <span className="flex-1 min-w-0 text-xs font-bold text-zinc-200 truncate">{s.name}</span>
+                        <span className="basis-[calc(100%-1rem)] sm:basis-0 sm:flex-1 min-w-0 text-sm font-bold text-zinc-200 truncate">{s.name}</span>
                         {twin && (
                           <span className="text-[9px] font-black uppercase px-1.5 py-1 rounded-lg border border-rose-500/50 text-rose-400" title={`There is more than one ${s.name} on this till. Only the active one can sign in. Turn the other one off or give it a different name.`}>
                             Set up twice
@@ -5144,7 +5147,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                       onDismiss={() => {}}
                     />
                     <StaffFirstSetup onAdd={handleAddStaff} managerFirst={!staffList.some(s => s.role === 'manager' && s.active)} />
-                    <p className="text-[10px] text-zinc-600 leading-relaxed">Cashiers see Sell + Spend only — no stock, reports, close-out, or settings. Voids and refunds ask for a manager.</p>
+                    <p className="text-[10px] text-zinc-600 leading-relaxed">Cashiers can sell, record spending and close the day. No stock, reports or settings. Voids and refunds ask for a manager.</p>
                   </>
                 ) : (
                   <p className="text-[10px] text-zinc-600 leading-relaxed">You are clocked in as {activeStaff?.name} (cashier). A manager can add staff here.</p>
@@ -5664,6 +5667,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 <BillingPanel formatCurrency={formatCurrency} triggerToast={triggerToast} />
               </SettingsSection>
               )}
+              {showAdvancedSettings && (<>
               <SyncProductsButton triggerToast={triggerToast} onSynced={() => {
                 clearProductsCache();
                 const apiCacheKey = `boss_api_cache_/api/products`;
@@ -5772,15 +5776,18 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   </div>
                 )}
               </div>
+              </>)}
             </>)}
             </div>
             <button onClick={() => { setIsSettingsOpen(false); triggerToast("Settings saved!", "success"); }}
               className="w-full mt-6 h-11 bg-gold-brand text-black font-black uppercase tracking-widest rounded-2xl text-xs hover:opacity-90 active:scale-98 transition-all font-display">
               Done
             </button>
+            {showAdvancedSettings && (
             <p className="text-center text-[9px] text-zinc-600 font-bold uppercase tracking-widest mt-2">
               Build {typeof __BUILD_COMMIT__ === 'string' && __BUILD_COMMIT__ !== 'dev' ? __BUILD_COMMIT__.slice(0, 7) : 'dev'}
             </p>
+            )}
           </div>
         </div>
       )}

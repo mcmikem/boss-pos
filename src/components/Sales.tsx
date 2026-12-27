@@ -1689,6 +1689,9 @@ export default function Sales({
     if (live.length < lastSaleItems.length) triggerToast('Some items out of stock — added what is available', 'info');
   };
 
+  // Only the label: the category itself is stored data.
+  const categoryLabel = (c: string) => lang !== 'luganda' ? c : c === 'Eatery' ? 'Emmere' : c === 'Drinks' ? 'Ebyokunywa' : c;
+
   const renderCartItem = (item: SaleItem) => {
     const lineKey = `${item.productId}::${item.variantId || ''}`;
     const isEditing = editingItemId === lineKey;
@@ -1873,7 +1876,7 @@ export default function Sales({
       { name: 'Cash', label: t(lang, 'cash'), icon: <Coins className="w-6 h-6" /> },
       { name: 'MTN MoMo', label: 'MTN', icon: <Smartphone className="w-6 h-6 text-[#ffcc00]" /> },
       { name: 'Airtel Money', label: 'Airtel', icon: <Smartphone className="w-6 h-6 text-[#ff4b4b]" /> },
-      ...(simpleTill ? [] : [{ name: 'Credit / Book' as PayMethod, label: t(lang, 'credit'), icon: <UserCheck className="w-6 h-6" /> }]),
+      ...(simpleTill && hideProfit ? [] : [{ name: 'Credit / Book' as PayMethod, label: t(lang, 'credit'), icon: <UserCheck className="w-6 h-6" /> }]),
       ...(simpleTill || !more ? [] : [{ name: 'Split' as PayMethod, label: 'Split', icon: <Split className="w-6 h-6" /> }]),
     ];
     return (
@@ -2046,35 +2049,39 @@ export default function Sales({
             />
             <Search className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
           </div>
-          <div className="flex gap-1.5 items-center shrink-0">
+          <div className="grid grid-cols-4 gap-1.5 w-full sm:flex sm:w-auto sm:items-center shrink-0">
           {/* Seller lives in the top bar now — no duplicate chip here. */}
           {/* Compact icon toolbar: Custom + Quick + Scan stay visible (daily
               drivers), everything else hides under ⋯ so the catalog keeps
               the screen. */}
           <button onClick={() => setIsCustomChargeOpen(true)}
             title="Custom charge — sell something not on the list" aria-label="Custom charge"
-            className="shrink-0 h-10 w-10 px-0 bg-gold-brand/10 hover:bg-gold-brand/20 border border-gold-brand/30 text-gold-brand font-black rounded-xl text-xs uppercase tracking-wider transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center"
+            className="h-12 sm:w-16 flex-col gap-0.5 bg-gold-brand/10 hover:bg-gold-brand/20 border border-gold-brand/30 text-gold-brand font-black rounded-xl text-xs uppercase tracking-wider transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center"
             id="open-custom-charge-btn">
             <Plus className="w-5 h-5" />
+            <span className="text-[10px] font-bold normal-case tracking-normal leading-none">{lang === 'luganda' ? 'Ekirala' : 'Other item'}</span>
           </button>
           <button onClick={() => { setIsQuickSale(true); setQuickSearchQuery(''); }}
             title="Quick sale — search, tap, done" aria-label="Quick sale"
-            className="shrink-0 h-10 w-10 px-0 bg-gold-brand text-black font-black rounded-xl text-xs uppercase tracking-wider transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center"
+            className="h-12 sm:w-16 flex-col gap-0.5 bg-gold-brand text-black font-black rounded-xl text-xs uppercase tracking-wider transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center"
             id="open-quick-sale-btn">
             <Zap className="w-4 h-4" />
+            <span className="text-[10px] font-bold normal-case tracking-normal leading-none">{lang === 'luganda' ? 'Mangu' : 'Quick'}</span>
           </button>
           <button onClick={() => setIsScannerOpen(true)}
             title="Scan barcode" aria-label="Scan barcode"
-            className="shrink-0 h-10 w-10 px-0 bg-[#141414] border border-white/5 hover:border-gold-brand/40 text-zinc-300 rounded-xl transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center">
+            className="h-12 sm:w-16 flex-col gap-0.5 bg-[#141414] border border-white/5 hover:border-gold-brand/40 text-zinc-300 rounded-xl transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center">
             <Barcode className="w-5 h-5" />
+            <span className="text-[10px] font-bold normal-case tracking-normal leading-none">{lang === 'luganda' ? 'Sikaani' : 'Scan'}</span>
           </button>
           <div className="relative shrink-0">
             <button type="button" onClick={() => setShowMoreActions(v => !v)}
               title="More actions" aria-label="More actions" aria-expanded={showMoreActions}
               aria-haspopup="dialog" aria-controls="sales-more-actions"
-              className="relative h-10 w-10 px-0 bg-[#141414] border border-white/5 hover:border-gold-brand/40 text-zinc-300 rounded-xl transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center"
+              className="relative w-full h-12 sm:w-16 flex-col gap-0.5 bg-[#141414] border border-white/5 hover:border-gold-brand/40 text-zinc-300 rounded-xl transition-all active:scale-95 cursor-pointer touch-target flex items-center justify-center"
               id="sell-more-actions-btn">
               <Ellipsis className="w-5 h-5" />
+            <span className="text-[10px] font-bold normal-case tracking-normal leading-none">{lang === 'luganda' ? 'Ebirala' : 'More'}</span>
               {(quotes.length > 0 || streetMode) && (
                 <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-gold-brand border-2 border-[#0A0A0A]" aria-hidden="true" />
               )}
@@ -2256,7 +2263,7 @@ export default function Sales({
                         : 'bg-[#141414]/50 border-white/5 hover:border-white/10 text-zinc-400 font-bold'
                     }`}>
                     <CatIcon className="w-4 h-4 shrink-0" />
-                    <span className="text-sm uppercase tracking-wider">{cat}</span>
+                    <span className="text-sm uppercase tracking-wider">{categoryLabel(cat)}</span>
                     <span className={`text-[11px] font-black tabular-nums ${isActive ? 'text-black/70' : 'text-zinc-500'}`}>{count}</span>
                   </button>
                 );
@@ -2660,8 +2667,8 @@ export default function Sales({
             })()}
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-bold text-zinc-400 uppercase tracking-widest font-display">
-                {selectedCategory === 'All' ? 'All Products' : selectedCategory}
-                <span className="ml-2 text-zinc-500 tabular-nums">• {filteredProducts.length} item{filteredProducts.length === 1 ? '' : 's'}{searchQuery.trim() ? ` for “${searchQuery.trim().slice(0, 20)}”` : ''}</span>
+                {selectedCategory === 'All' ? (lang === 'luganda' ? 'Byonna by’otunda' : 'All Products') : categoryLabel(selectedCategory)}
+                <span className="ml-2 text-zinc-500 tabular-nums">• {filteredProducts.length} {lang === 'luganda' ? 'ebintu' : filteredProducts.length === 1 ? 'item' : 'items'}{searchQuery.trim() ? ` for “${searchQuery.trim().slice(0, 20)}”` : ''}</span>
               </h2>
               {lastSaleItems && lastSaleItems.length > 0 && !simple && (
                 <button onClick={() => { setShowMoreActions(false); repeatLastSale(); }} data-testid="same-again"
@@ -2805,7 +2812,7 @@ export default function Sales({
 
       {/* RIGHT COLUMN: CART (Desktop) */}
       <div className="lg:col-span-4 hidden lg:block h-full min-h-0 overflow-hidden">
-        <div className="boss-card p-4 flex flex-col h-full min-h-0" id="desktop-cart">
+        <div className="boss-card p-4 flex flex-col h-full min-h-0 overflow-y-auto" id="desktop-cart">
           <div className="flex justify-between items-center pb-4 border-b border-white/5 mb-4 shrink-0">
             <div className="flex items-center gap-2 text-gold-brand">
             <ShoppingCart className="w-5 h-5" aria-hidden="true" />
@@ -2835,7 +2842,7 @@ export default function Sales({
             )}
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 scrollbar">
+          <div className="flex-1 min-h-[9.5rem] overflow-y-auto pr-1 space-y-3 scrollbar">
             {renderParkedRows()}
             {cart.map(renderCartItem)}
             {cart.length === 0 && (
@@ -2855,7 +2862,7 @@ export default function Sales({
             // Capped + internally scrollable: on short PC screens the payment
             // block can never shove the total + Complete Sale button out of
             // the clipped column.
-            <div className="mt-4 pt-4 border-t border-white/5 space-y-2 shrink-0 min-h-0 max-h-[42%] overflow-y-auto">
+            <div className="mt-4 pt-4 border-t border-white/5 space-y-2 shrink-0">
               {renderPaymentEditor(false, 'boss-cust-desktop', true)}
             </div>
           )}
@@ -2981,7 +2988,7 @@ export default function Sales({
           aria-modal="true"
           aria-labelledby="quick-sale-title"
           tabIndex={-1}
-          className="fixed inset-0 bg-black/95 backdrop-blur-sm z-50 flex flex-col"
+          className="full-page fixed inset-0 bg-black/95 backdrop-blur-sm z-50 flex flex-col"
         >
           <h2 id="quick-sale-title" className="sr-only">Quick sale</h2>
           <div className="flex items-center gap-3 p-4 border-b border-white/5">

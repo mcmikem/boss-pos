@@ -7,7 +7,7 @@ import { bookingApi } from '../api';
 import type { Booking } from '../types';
 import { Sunrise, TrendingUp, TrendingDown, Users, PackageX, RefreshCw, AlertTriangle, ChevronDown, Wallet } from 'lucide-react';
 import type { Sale, CreditEat, CreditPayment, Product, Expense, MomoTransfer } from '../types';
-import { getOpeningCapital, drawerExpensesByCategory, moneyOutByCategory, tenderByCategory, momoExpensesByCategory, openingPhoneFor, prevDayKey } from '../utils/cashflow';
+import { getOpeningCapital, drawerExpensesByCategory, withGeneralSpend, moneyOutByCategory, tenderByCategory, momoExpensesByCategory, openingPhoneFor, prevDayKey } from '../utils/cashflow';
 import { localDayKey, todayLocalKey } from '../utils/dates';
 import { revenueOnDay, totalOwedToShop, lowStockCount, dayDelta, expiringCount } from '../utils/brief';
 import { isLiveSale } from '../utils/saleStatus';
@@ -113,7 +113,7 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
     // out. Phone = MoMo sales + float moves − MoMo-paid expenses.
     const cats = new Set<string>();
     products.forEach(p => { if (p.category) cats.add(p.category); });
-    const drawerExp = drawerExpensesByCategory(expenses, today);
+    const drawerExp = withGeneralSpend(drawerExpensesByCategory(expenses, today), [...cats].map((name) => ({ name, room: 0 })));
     const moved = moneyOutByCategory(momoTransfers, today);
     const tender = tenderByCategory(sales, products, today);
     const momoExp = momoExpensesByCategory(expenses, today);

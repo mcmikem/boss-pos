@@ -88,7 +88,8 @@ function SignIn({ month }: { month?: number }) {
       }
       window.location.replace('/');
     } catch (err) {
-      setError((err as Error).message);
+      const message = (err as Error).message;
+      setError(lg && /Too many sign-ups/.test(message) ? 'Abeewandiisizza okuva wano leero bangi nnyo. Gezaako enkya.' : message);
       setBusy(false);
     }
   };

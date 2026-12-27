@@ -13,7 +13,7 @@ import {
   Plus,
   Printer
 } from 'lucide-react';
-import type { Sale, Expense, Product, StoreSettings, MomoTransfer } from '../types';
+import type { Sale, Expense, Product, StoreSettings, MomoTransfer, CreditPayment } from '../types';
 import { t } from '../utils/i18n';
 import { localDayKey, todayLocalKey, formatDate, formatDateTime, formatTime } from '../utils/dates';
 import { cashGiven } from '../utils/receipt';
@@ -24,6 +24,7 @@ import { confirmDialog, promptDialog } from './Dialog';
 import { CATEGORY_VISUALS, DEFAULT_CATEGORY_VISUAL } from '../data/categoryVisuals';
 import { serviceCategoryOf } from '../utils/serviceCategories';
 import { splitLegs, paymentLabel } from '../utils/serviceSale';
+import { drawerExpensesByCategory } from '../utils/cashflow';
 
 interface DashboardProps {
   sales: Sale[];
@@ -39,6 +40,7 @@ interface DashboardProps {
   expenseCategories: string[];
   triggerToast: (msg: string, type: 'success' | 'error' | 'info') => void;
   momoTransfers?: MomoTransfer[];
+  creditPayments?: CreditPayment[];
   onShowAllReports?: () => void;
   /** Everything, or only today's money (the short Money page). */
   full?: boolean;
@@ -58,6 +60,7 @@ export default function Dashboard({
   expenseCategories,
   triggerToast,
   momoTransfers = [],
+  creditPayments = [],
   onShowAllReports,
   full = true,
 }: DashboardProps) {
@@ -82,6 +85,11 @@ export default function Dashboard({
     return acc + splitLegs(s).filter(l => l.method === 'Cash').reduce((a, l) => a + l.amount, 0);
   }, 0);
 
+  // Debts paid today are money in hand too, though not new sales.
+  const paidBack = creditPayments.filter(p => localDayKey(p.collectedAt || p.createdAt) === todayStr);
+  const paidBackCash = paidBack.reduce((acc, p) => acc + (!p.paymentMethod || p.paymentMethod === 'Cash' ? p.amount || 0 : 0), 0);
+  const paidBackPhone = paidBack.reduce((acc, p) => acc + (p.paymentMethod === 'MTN MoMo' || p.paymentMethod === 'Airtel Money' ? p.amount || 0 : 0), 0);
+
   const momoCollected = todaySales.reduce((acc, s) => {
     if (s.paymentMethod === 'MTN MoMo' || s.paymentMethod === 'Airtel Money') return acc + s.total;
     return acc + splitLegs(s).filter(l => l.method !== 'Cash').reduce((a, l) => a + l.amount, 0);
@@ -96,7 +104,9 @@ export default function Dashboard({
     .filter(t => (t.to || 'float') === 'float')
     .filter(t => localDayKey(t.createdAt) === todayStr)
     .reduce((acc, t) => acc + (t.amount || 0), 0);
-  const momoTotal = momoCollected + phoneTopUpToday;
+  const momoTotal = momoCollected + paidBackPhone + phoneTopUpToday;
+  const drawerSpent = Object.values(drawerExpensesByCategory(expenses, todayStr)).reduce((a, n) => a + n, 0);
+  const cashInHand = Math.max(0, cashCollected + paidBackCash - drawerSpent);
 
   const creditIssued = todaySales
     .filter(s => s.paymentMethod === 'Credit / Book')
@@ -267,7 +277,7 @@ export default function Dashboard({
         <button
           type="button"
           onClick={() => onNavigate('sales')}
-          aria-label={`Cash box ${formatCurrency(cashCollected)}. Cash in drawer. Go to sell screen.`}
+          aria-label={`Cash box ${formatCurrency(cashInHand)}. Cash in drawer. Go to sell screen.`}
           className="boss-card border-t-4 border-t-emerald-500 p-4 flex flex-col justify-between min-h-36 min-w-0 w-full text-left cursor-pointer active:scale-98 transition-all hover:border-emerald-500/30 group focus-visible:outline-2 focus-visible:outline-gold-brand"
           id="kpi-cash-box"
         >
@@ -276,9 +286,9 @@ export default function Dashboard({
             <Coins className="w-5 h-5 text-emerald-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Sente Enkalu</p>
-            <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(cashCollected)}>{formatCurrency(cashCollected)}</p>
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 truncate">Cash in drawer</p>
+            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Sente Enkalu</p>}
+            <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(cashInHand)}>{formatCurrency(cashInHand)}</p>
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">Cash in drawer</p>
           </div>
         </button>
 
@@ -294,9 +304,9 @@ export default function Dashboard({
             <Smartphone className="w-5 h-5 text-yellow-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Sente z'Esimu</p>
+            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Sente z'Esimu</p>}
             <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(momoTotal)}>{formatCurrency(momoTotal)}</p>
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 truncate">MTN & Airtel + phone top-up</p>
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">MTN & Airtel + phone top-up</p>
           </div>
         </button>
 
@@ -312,9 +322,9 @@ export default function Dashboard({
             <BookOpen className="w-5 h-5 text-blue-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Amabanja</p>
+            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Amabanja</p>}
             <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(creditIssued)}>{formatCurrency(creditIssued)}</p>
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 truncate">To collect from customers</p>
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">To collect from customers</p>
           </div>
         </button>
 
@@ -330,13 +340,13 @@ export default function Dashboard({
             <TrendingUp className="w-5 h-5 text-gold-brand shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Magoba</p>
+            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Magoba</p>}
             {profitUnknown ? (
               <p className="text-sm font-bold text-zinc-300 mt-1 leading-snug">Add buying prices in Stock to see profit</p>
             ) : (<>
             <p className={`text-lg sm:text-xl font-black font-display truncate tabular-nums ${netProfit >= 0 ? 'text-gold-brand' : 'text-rose-400'}`} title={formatCurrency(netProfit)}>{formatCurrency(netProfit)}</p>
             {/* Profit in words (#17): beginners read "You kept X", not signs. */}
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 truncate">
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">
               {netProfit >= 0 ? `${t(settings.language, 'youKept')} ${formatCurrency(netProfit)}` : `${t(settings.language, 'youLost')} ${formatCurrency(-netProfit)}`}
             </p>
             </>)}
@@ -482,7 +492,7 @@ export default function Dashboard({
             {showQuickExpense ? 'Quick Expense' : "Today's Spending"}
           </h3>
           <div className="flex items-center gap-2">
-            <p className="text-xs font-black text-rose-400 font-display">-{formatCurrency(todayExpensesSum)}</p>
+            <p className="text-xs font-black text-rose-400 font-display">{todayExpensesSum > 0 ? "-" : ""}{formatCurrency(todayExpensesSum)}</p>
             <button onClick={() => setShowQuickExpense(!showQuickExpense)}
               className="p-1.5 text-zinc-500 hover:text-gold-brand rounded-lg hover:bg-white/5 transition-all">
               <Plus className="w-4 h-4" />
@@ -526,6 +536,8 @@ export default function Dashboard({
         )}
       </section>
 
+      {/* Two empty charts told a new shop nothing; they appear with the first sale. */}
+      {todayAllSales.length > 0 && (<>
       <section className="boss-card p-5">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-xs font-bold text-zinc-300 uppercase tracking-widest">Hourly Sales</h3>
@@ -549,7 +561,7 @@ export default function Dashboard({
                 <div className={`w-full rounded-t transition-all duration-500 ${
                   isPeak ? 'bg-gradient-to-t from-gold-medium to-gold-brand shadow-[0_-4px_10px_rgba(255,204,0,0.35)]' : 'bg-zinc-800 group-hover:bg-zinc-700'
                 }`} style={{ height: `${Math.max(pct, 5)}%` }}></div>
-                <span className="text-xs text-zinc-500 font-bold mt-2 truncate max-w-full">{hourLabel === 12 ? '12:00' : `${hourLabel}:00`}</span>
+                <span className="text-[10px] text-zinc-500 font-bold mt-2 truncate max-w-full">{hourLabel % 2 === 0 ? hourLabel : '\u00a0'}</span>
               </div>
             );
           })}
@@ -589,6 +601,8 @@ export default function Dashboard({
         </div>
       </section>
 
+      </>)}
+
       <section className="space-y-3">
         <div className="flex justify-between items-center">
           <h3 className="text-xs font-bold text-zinc-300 uppercase tracking-widest">Recent Sales</h3>
@@ -598,6 +612,7 @@ export default function Dashboard({
         </div>
 
         <div className="space-y-2">
+          {todayAllSales.length === 0 && <p className="text-xs text-zinc-500 font-bold text-center py-3">No sales yet today.</p>}
           {todayAllSales.slice(0, 5).map((sale) => {
             let paymentBadge = null;
             if (sale.paymentMethod === 'Cash') {

@@ -119,6 +119,8 @@ html.light-theme .boss-card:hover { background-color: #fafaf9; border-color: rgb
    exact-token rules above miss (opacity variants like bg-zinc-900/50 or
    text-white/60 never equal the bare token, so ~= never matches them).
    Modal dim layers (bg-black/70 and up) deliberately STAY dark. ---- */
+/* Regulars and Quick sale are whole screens, not pop-ups: they follow the theme. */
+html.light-theme .full-page { background-color: #f5f5f4 !important; }
 html.light-theme [class*="bg-zinc-950"],
 html.light-theme [class*="bg-[#141414]/"],
 html.light-theme [class*="bg-black/30"],

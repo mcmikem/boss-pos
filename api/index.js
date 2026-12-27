@@ -190,7 +190,7 @@ shopRouting.post('/api/account/signup', asHandler(async (req, res) => {
   if (shopName.length < 2) return res.status(400).json({ error: 'Enter the name of your business' });
   if (!/^\d{4}$/.test(pin)) return res.status(400).json({ error: 'The till PIN is 4 digits' });
   // Each sign-up creates a database, so one address cannot make many.
-  if (await tooManyAttempts(`signup:${attemptKey(clientIp(req))}`, 5, 24 * 60 * 60 * 1000)) {
+  if (await tooManyAttempts(`signup:${attemptKey(clientIp(req))}`, 20, 24 * 60 * 60 * 1000)) {
     return res.status(429).json({ error: 'Too many sign-ups from this connection today. Try again tomorrow.' });
   }
   const [taken] = await mainSql`SELECT id FROM accounts WHERE phone=${phone}`;
@@ -5848,6 +5848,12 @@ app.get('/api/boot', asHandler(async (req, res) => {
     products, suppliers, supplierPrices, sales: salesWithBalances, expenses,
     creditPayments: bootIsManager ? creditPayments : [],
     creditEats,
+    // A seller counts the drawer, so their phone needs the debts paid lately
+    // (amounts and method only, not who collected or the history).
+    drawerCollections: bootIsManager ? [] : creditPayments
+      .filter((p) => Date.now() - (Date.parse(p.collectedAt || p.createdAt) || 0) < 48 * 60 * 60 * 1000)
+      .map(({ id, saleId, amount, paymentMethod, createdAt, collectedAt, branch, targetType, clientWriteId }) =>
+        ({ id, saleId, amount, paymentMethod, createdAt, collectedAt, branch, targetType, clientWriteId })),
     productionRegisters, wastageLogs,
     momoTransfers: bootIsManager ? momoTransfers : [],
     staff, customers, settings: obj,

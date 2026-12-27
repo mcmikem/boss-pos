@@ -232,15 +232,11 @@ export default function Expenses({
             <Settings2 className="w-3.5 h-3.5" /> Manage Categories
           </button>
         </div>
-        <p className="text-[10px] text-zinc-600 font-bold uppercase mb-4">Tap a category to see only its receipts — e.g. how much went to Food or Electricity</p>
+        {categoryBreakdown.length > 0 && <p className="text-xs text-zinc-500 mb-4">Tap one to see only its receipts.</p>}
         {categoryBreakdown.length === 0 ? (
           <div className="text-center py-8">
             <Coins className="w-10 h-10 text-zinc-700 mx-auto mb-2" />
             <p className="text-xs text-zinc-500 font-bold uppercase">No expenses in this period</p>
-            <button onClick={() => setShowQuickExpense(true)}
-              className="mt-3 h-11 px-5 bg-gold-brand text-black font-black uppercase tracking-wider rounded-xl text-xs hover:opacity-90 active:scale-95 transition-all cursor-pointer">
-              Log your first expense
-            </button>
           </div>
         ) : (
           <div className="space-y-3">
