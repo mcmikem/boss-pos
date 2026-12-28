@@ -220,8 +220,8 @@ shopRouting.post('/api/account/signup', asHandler(async (req, res) => {
         await sql`INSERT INTO settings (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO UPDATE SET value=${value}`;
       }
       for (const [i, p] of (STARTER_ITEMS[business] || []).entries()) {
-        await sql`INSERT INTO products (id,name,category,cost,price,stockQty,lowStockThreshold,supplierId,isService)
-          VALUES (${`start-${i + 1}`}, ${p.name}, ${p.category}, 0, ${p.price}, 0, 0, '', true)`;
+        await sql`INSERT INTO products (id,name,category,cost,price,stockQty,lowStockThreshold,supplierId,isService,updated_at)
+          VALUES (${`start-${i + 1}`}, ${p.name}, ${p.category}, 0, ${p.price}, 0, 0, '', true, ${now.toISOString()})`;
       }
       // Without this the PIN would open the till but not sign the owner in,
       // and nobody could change a price.
@@ -2432,7 +2432,8 @@ app.put('/api/products/:id', asHandler(async (req, res) => {
   // updatedAt is an opaque row-version token, not a device clock. Require the
   // exact version the form opened; a freshly stamped client time must never
   // make a stale restock look newer than a sale that committed in between.
-  if (clientUpdatedAt && String(clientUpdatedAt) !== String(serverUpdatedAt)) {
+  // A row that has never been edited has no version yet, so there is nothing to clash with.
+  if (serverUpdatedAt && clientUpdatedAt && String(clientUpdatedAt) !== String(serverUpdatedAt)) {
     return res.status(409).json({ error: 'This item was changed on another device. Your edit was not saved.', code: 'CONFLICT', row: mapProduct(current) });
   }
   const name = body.name !== undefined ? text(body.name, 150) : current.name;
@@ -2456,7 +2457,7 @@ app.put('/api/products/:id', asHandler(async (req, res) => {
   const nowIso = new Date().toISOString();
   const stockQty = qty3(rawStock);
   const lowStockThreshold = qty3(rawThreshold) || 5;
-  const updatedRows = await sql`UPDATE products SET name=${name},category=${category},cost=${body.cost !== undefined ? num(body.cost) : current.cost},price=${body.price !== undefined ? num(body.price) : current.price},stockQty=${stockQty},lowStockThreshold=${lowStockThreshold},supplierId=${body.supplierId !== undefined ? body.supplierId || null : current.supplierid},isService=${body.isService !== undefined ? !!body.isService : !!current.isservice},saleUnit=${body.saleUnit !== undefined ? body.saleUnit || null : current.saleunit || null},imei=${identity.imei},barcode=${identity.barcode},expirydate=${expiryRaw || null},imageUrl=${imageUrl},variants=${body.variants !== undefined ? (body.variants ? JSON.stringify(body.variants) : null) : current.variants},recipe=${body.recipe !== undefined ? (body.recipe ? JSON.stringify(body.recipe) : null) : current.recipe},updated_at=${nowIso},deleted=false,barcode_normalized=${identity.barcode},imei_normalized=${identity.imei} WHERE id=${req.params.id} AND updated_at=${serverUpdatedAt} RETURNING *`;
+  const updatedRows = await sql`UPDATE products SET name=${name},category=${category},cost=${body.cost !== undefined ? num(body.cost) : current.cost},price=${body.price !== undefined ? num(body.price) : current.price},stockQty=${stockQty},lowStockThreshold=${lowStockThreshold},supplierId=${body.supplierId !== undefined ? body.supplierId || null : current.supplierid},isService=${body.isService !== undefined ? !!body.isService : !!current.isservice},saleUnit=${body.saleUnit !== undefined ? body.saleUnit || null : current.saleunit || null},imei=${identity.imei},barcode=${identity.barcode},expirydate=${expiryRaw || null},imageUrl=${imageUrl},variants=${body.variants !== undefined ? (body.variants ? JSON.stringify(body.variants) : null) : current.variants},recipe=${body.recipe !== undefined ? (body.recipe ? JSON.stringify(body.recipe) : null) : current.recipe},updated_at=${nowIso},deleted=false,barcode_normalized=${identity.barcode},imei_normalized=${identity.imei} WHERE id=${req.params.id} AND updated_at IS NOT DISTINCT FROM ${serverUpdatedAt} RETURNING *`;
   if (!updatedRows.length) {
     const latest = await sql`SELECT * FROM products WHERE id=${req.params.id}`;
     return res.status(409).json({ error: 'This item was changed on another device. Your edit was not saved.', code: 'CONFLICT', row: latest[0] ? mapProduct(latest[0]) : null });

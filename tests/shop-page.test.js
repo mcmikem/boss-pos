@@ -19,4 +19,5 @@ test('a shop address comes from its name', () => {
 test('a shop page starts switched off', () => {
   assert.equal(readPage(undefined).on, false);
   assert.equal(readPage('rubbish').on, false);
+  assert.equal(readPage('{"call":false}').call, false);
 });

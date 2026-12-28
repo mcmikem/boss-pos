@@ -512,6 +512,8 @@ export default defineConfig(() => {
     server: {
       port: 3000,
       proxy: {
+        // Uploaded photos come from the API server.
+        '/uploads': { target: 'http://localhost:3001', changeOrigin: true },
         '/api': {
           target: 'http://localhost:3001',
           changeOrigin: true,

@@ -183,7 +183,7 @@ function removeDeletedExpense(id: string): void {
 const SETTINGS_SYNC_KEYS = new Set([
   'shopName','themeId','vibe','defaultPaymentMethod','dailyGoalNum','dailyGoalRevenue','loyaltyEveryN','loyaltyPct','discountPinAbove','commissionPct','receiptFooter','shopType','language','usdRate','momoFeePct','ownerPhone','communityGroupUrl',
   'categories','expenseCategories','showTailoring','showDesign','showBookings','showRepairs','sheetsUrl','eodCapital','branches','lockMinutes','features','ownerName','closeReminderLeadMin','closeReminderSound','closeSummaryAuto',
-  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName','shopPhone','shopLocation','shopTin','momoMtnCode','momoAirtelCode','trades','closeOptions',
+  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName','shopPhone','shopLocation','shopTin','momoMtnCode','momoAirtelCode','trades','closeOptions','receiptLogoUrl',
 ]);
 function serializeSettings(s: StoreSettings): string {
   const filtered: Record<string, unknown> = {};
@@ -4665,7 +4665,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                     {uploadingLogo ? 'Uploading…' : settings.receiptLogoUrl ? 'Change logo' : 'Add receipt logo'}
                   </button>
                   {settings.receiptLogoUrl ? (
-                    <button onClick={() => setSettings(prev => ({ ...prev, receiptLogoUrl: undefined }))}
+                    <button onClick={() => setSettings(prev => ({ ...prev, receiptLogoUrl: '' }))}
                       className="h-12 px-4 bg-[#0A0A0A] border border-white/5 hover:border-rose-600/50 text-zinc-400 hover:text-rose-300 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer">
                       Remove
                     </button>
@@ -5041,7 +5041,10 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               {isManager && (
               <SettingsSection id="set-online" icon={Globe} title="Online shop" hint="A page buyers can open"
                 open={settingsSection === 'online'} onToggle={() => toggleSettingsSection('online')}>
-                <ShopOnline products={products} formatCurrency={formatCurrency} notify={triggerToast} />
+                <ShopOnline products={products} formatCurrency={formatCurrency} notify={triggerToast}
+                  logo={settings.receiptLogoUrl} opens={settings.openTime} closes={settings.closeTime}
+                  onShopDetails={(change) => setSettings(prev => ({ ...prev, ...change }))}
+                  onPhoto={(product, url) => handleUpdateProduct({ ...product, imageUrl: url })} />
               </SettingsSection>
               )}
               <SettingsSection id="set-staff" icon={Users} title="Staff" hint="Who sells, staff logins"

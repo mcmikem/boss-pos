@@ -1,7 +1,7 @@
 // The buyer's page. A separate entry, so a buyer never downloads the till.
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Package, MapPin, Search } from 'lucide-react';
+import { Package, MapPin, Search, Phone, Clock } from 'lucide-react';
 import { shopWhatsApp, orderLink, type PublicShop } from './utils/shopPage';
 import './index.css';
 
@@ -32,9 +32,18 @@ export function ShopPage({ slug }: { slug: string }) {
 
   return (
     <main className="mx-auto max-w-2xl p-4 space-y-4 text-white">
-      <header>
-        <h1 className="text-2xl font-black">{shop.name}</h1>
-        {shop.place && <p className="text-sm text-zinc-400 flex items-center gap-1"><MapPin className="w-4 h-4" aria-hidden="true" />{shop.place}</p>}
+      <header className="space-y-3">
+        <div className="flex items-center gap-3">
+          {shop.logo && <img src={shop.logo} alt="" className="w-14 h-14 rounded-2xl object-cover shrink-0" />}
+          <div className="min-w-0">
+            <h1 className="text-2xl font-black">{shop.name}</h1>
+            {shop.place && <p className="text-sm text-zinc-400 flex items-center gap-1"><MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />{shop.place}</p>}
+            {shop.opens && shop.closes && <p className="text-sm text-zinc-400 flex items-center gap-1"><Clock className="w-4 h-4 shrink-0" aria-hidden="true" />Open {shop.opens} to {shop.closes}</p>}
+          </div>
+        </div>
+        {shop.call && number && (
+          <a href={`tel:+${number}`} className="h-11 rounded-xl border border-white/15 text-sm font-bold flex items-center justify-center gap-2"><Phone className="w-4 h-4" aria-hidden="true" />Call the shop</a>
+        )}
       </header>
       {shop.products.length > 6 && (
         <label className="flex items-center gap-2 h-12 px-3 rounded-xl bg-[#171717]">
@@ -58,6 +67,7 @@ export function ShopPage({ slug }: { slug: string }) {
         ))}
       </ul>
       <footer className="pt-4 pb-8 text-center text-xs text-zinc-500 space-y-2">
+        <p><a className="text-gold-brand font-bold" href="https://bosspos.imac.design">Get your own shop page with BOSS</a></p>
         <p>You pay the shop directly. Check the goods before you pay.</p>
         <p><a className="underline" target="_blank" rel="noreferrer" href={`https://wa.me/${REPORT}?text=${encodeURIComponent(`I want to report the BOSS shop page: ${slug}`)}`}>Report this shop</a></p>
       </footer>

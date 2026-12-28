@@ -19,6 +19,7 @@ export function readPage(value) {
     slug: typeof page.slug === 'string' ? page.slug : '',
     phone: String(page.phone || ''),
     place: String(page.place || ''),
+    call: page.call !== false,
     items: Array.isArray(page.items) ? page.items.map(String).slice(0, MAX_SHOWN) : [],
   };
 }
@@ -40,6 +41,14 @@ export function publicProduct(row, slug) {
   };
 }
 
+/** Settings are stored as text, sometimes JSON-quoted. */
+const text = (value) => {
+  const raw = String(value || '');
+  if (!raw.startsWith('"')) return raw;
+  try { return String(JSON.parse(raw)); } catch { return raw; }
+};
+const clock = (value) => (/^\d{2}:\d{2}$/.test(text(value)) ? text(value) : '');
+
 export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop }) {
   // Runs `serve` inside the right shop, with its page, or answers 404.
   const withPage = (serve) => asHandler(async (req, res) => {
@@ -50,7 +59,7 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
     if (!found) return missing();
     await openShop(found.shop_id, async (open) => {
       if (!open) return missing();
-      const rows = await sql`SELECT key, value FROM settings WHERE key IN ('shopPage','shopName')`;
+      const rows = await sql`SELECT key, value FROM settings WHERE key IN ('shopPage','shopName','receiptLogoUrl','openTime','closeTime')`;
       const settings = Object.fromEntries(rows.map((r) => [r.key, r.value]));
       const page = readPage(settings.shopPage);
       if (!page.on || page.slug !== slug) return missing();
@@ -65,20 +74,33 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
     res.json({
       name: settings.shopName || 'Shop',
       phone: page.phone,
+      call: page.call,
       place: page.place,
+      // The upload's own address holds the shop id, so the logo is passed through too.
+      logo: text(settings.receiptLogoUrl).startsWith('/uploads/') ? `/api/public/shop/${page.slug}/logo` : '',
+      opens: clock(settings.openTime),
+      closes: clock(settings.closeTime),
       products: rows.filter((r) => shown.has(String(r.id))).map((r) => publicProduct(r, page.slug)),
     });
   }));
 
-  app.get('/api/public/shop/:slug/photo/:id', withPage(async (req, res, page, _settings, missing) => {
-    if (!page.items.includes(String(req.params.id))) return missing();
-    const [product] = await sql`SELECT imageurl FROM products WHERE id=${String(req.params.id)} AND deleted = false`;
-    const upload = String(product?.imageurl || '').match(/^\/uploads\/(.+?)\.(?:jpe?g|png|webp)$/i);
+  const sendUpload = async (res, url, missing) => {
+    const upload = String(url || '').match(/^\/uploads\/(.+?)\.(?:jpe?g|png|webp)$/i);
     const [file] = upload ? await sql`SELECT data, content_type FROM uploads WHERE id=${upload[1]}` : [];
     if (!file) return missing();
     res.setHeader('Content-Type', file.content_type || 'image/jpeg');
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.send(Buffer.from(file.data));
+  };
+
+  app.get('/api/public/shop/:slug/logo', withPage(async (_req, res, _page, settings, missing) => {
+    await sendUpload(res, text(settings.receiptLogoUrl), missing);
+  }));
+
+  app.get('/api/public/shop/:slug/photo/:id', withPage(async (req, res, page, _settings, missing) => {
+    if (!page.items.includes(String(req.params.id))) return missing();
+    const [product] = await sql`SELECT imageurl FROM products WHERE id=${String(req.params.id)} AND deleted = false`;
+    await sendUpload(res, product?.imageurl, missing);
   }));
 }
 
@@ -97,7 +119,7 @@ export function registerShopPageOwner(app, { sql, mainSql, asHandler, requireMan
   app.put('/api/shop-page', requireManager, asHandler(async (req, res) => {
     const { page: before, shopName } = await load();
     const body = req.body || {};
-    const page = readPage(JSON.stringify({ ...before, on: body.on ?? before.on, phone: body.phone ?? before.phone, place: body.place ?? before.place, items: body.items ?? before.items }));
+    const page = readPage(JSON.stringify({ ...before, on: body.on ?? before.on, phone: body.phone ?? before.phone, place: body.place ?? before.place, call: body.call ?? before.call, items: body.items ?? before.items }));
     page.place = page.place.trim().slice(0, 80);
     page.phone = page.phone.trim().slice(0, 20);
     if (page.on && !accountPhone(page.phone)) return res.status(400).json({ error: 'Enter the WhatsApp number buyers should use, like 0772 123456' });
