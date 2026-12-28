@@ -7,7 +7,7 @@ import InstallApp from './components/InstallApp';
 import { install, useCanInstall } from './utils/install';
 import Welcome, { needsWelcome } from './components/Welcome';
 import { takeFreshSignIn } from './utils/freshSignIn';
-import { 
+import { Globe, 
   ShoppingCart, Package, TrendingUp, Settings, X, Palette, Wallet, Download, Scissors, RefreshCw, LayoutGrid, ReceiptText, Moon, Sun, User, CalendarCheck, Wrench, Ellipsis, ChevronRight, Mail
 } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -60,6 +60,7 @@ import { pushNotice, dayKeyOf } from './utils/notifications';
 import { rememberSellerToday, sellerToday as sellerTodayOf, forgetSellerToday, type SellerToday } from './utils/staffMemory';
 import { AdminDashboard } from './components/AdminDashboard';
 import StaffSwitcher from './components/StaffSwitcher';
+import ShopOnline from './components/ShopOnline';
 import { canAccessTab, isManagerRole, activeStaffOf, type TillTab } from './utils/staff';
 import SyncProductsButton from './components/SyncProductsButton';
 const Inventory = lazyRetry(() => import('./components/Inventory'));
@@ -304,11 +305,12 @@ const SETTINGS_SECTIONS = [
   { key: 'look', label: 'Look' },
   { key: 'data', label: 'Data' },
   { key: 'billing', label: 'Billing' },
+  { key: 'online', label: 'Online shop' },
 ] as const;
 
 const SETTINGS_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   shop: Store, close: LayoutGrid, selling: ShoppingCart, staff: Users, 'staff-doors': LayoutGrid,
-  money: Wallet, security: User, look: Palette, data: Database, billing: ReceiptText,
+  money: Wallet, security: User, look: Palette, data: Database, billing: ReceiptText, online: Globe,
 };
 
 // Subscription billing panel (Settings → Subscription, manager only): shows
@@ -596,6 +598,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     try { return localStorage.getItem('boss_pos_show_advanced_settings') === '1'; } catch { return false; }
   });
   const SETTINGS_INDEX: Array<{ id: string; door: string; label: string; text: string; scope: 'shop' | 'phone' }> = [
+    { id: 'online', door: 'online', label: 'Online shop', text: 'a page buyers can open and order from on WhatsApp', scope: 'shop' },
     { id: 'shopname', door: 'shop', label: 'Shop name', text: 'what the till and the receipts call this shop', scope: 'shop' },
     { id: 'shoptype', door: 'shop', label: 'Shop type', text: 'which trade unlocks which screens', scope: 'shop' },
     { id: 'receipt', door: 'shop', label: 'Receipt footer and logo', text: 'printed under every receipt', scope: 'shop' },
@@ -4602,6 +4605,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               ) : (
               <div className="grid grid-cols-3 gap-2">
                 {orderedSections.map(s => {
+                  if (s.key === 'online' && !isManager) return null;
                   const Icon = SETTINGS_ICONS[s.key] || Store;
                   return (
                     <button key={s.key} onClick={() => openSettingsSection(s.key)}
@@ -5034,6 +5038,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 </div>
               </div>
               </SettingsSection>
+              {isManager && (
+              <SettingsSection id="set-online" icon={Globe} title="Online shop" hint="A page buyers can open"
+                open={settingsSection === 'online'} onToggle={() => toggleSettingsSection('online')}>
+                <ShopOnline products={products} formatCurrency={formatCurrency} notify={triggerToast} />
+              </SettingsSection>
+              )}
               <SettingsSection id="set-staff" icon={Users} title="Staff" hint="Who sells, staff logins"
                 open={settingsSection === 'staff'} onToggle={() => toggleSettingsSection('staff')}>
               <div className="space-y-1">

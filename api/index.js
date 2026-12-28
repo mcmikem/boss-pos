@@ -14,6 +14,7 @@ import { aggregateSaleLines, saleTotals, validatePayment, validateProductIdentit
 import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, validateCloseSession, validateHandover, validateExpense, validateCreditCollection, validateProductionPlan, validateSaleChangeRequest, planLineCost, parseProductRecipe, quantity, businessDate, recipeCostOnlyUpdate, isTillOwnedSettingsPayload, nearMissCategory } from './operationsRules.js';
 import { calculateCloseTotals, normalizeExpenseCategories, categoryRenameViolation, normalizePaymentMethod, validateSettlementTransition, validateExpenseTransition, validateReference, scopeValues } from './operationsBusiness.js';
 import { PURCHASE_ORDER_STATUSES, RECEIVABLE_STATUSES, roundQuantity, expiryDateValue, normalizeOrderNumber, purchaseOrderTotals, receiptPlan, receiptSummary } from './procurementRules.js';
+import { registerShopPagePublic, registerShopPageOwner } from './shopPage.js';
 
 const app = express();
 app.use((req, res, next) => {
@@ -121,7 +122,7 @@ function requestedShop(req) {
   return String(req.headers['x-shop'] || '');
 }
 
-const MAIN_ONLY = /^\/api\/(admin|cron|m|account)\//;
+const MAIN_ONLY = /^\/api\/(admin|cron|m|account|public)\//;
 
 shopRouting.use(asHandler(async (req, res, next) => {
   if (!signupEnabled() || MAIN_ONLY.test(req.path)) return next();
@@ -931,6 +932,9 @@ async function initDB() {
   // - Runs once per shop DB during provisioning
   // - Sets up tenant record + default subscription
   // ============================================
+  await sql`CREATE TABLE IF NOT EXISTS shop_pages (
+    slug TEXT PRIMARY KEY, shop_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+  )`;
   await sql`CREATE TABLE IF NOT EXISTS tenants (
     id VARCHAR(255) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -2003,6 +2007,18 @@ app.get('/uploads/:file', asHandler(async (req, res) => {
   res.setHeader('ETag', `"${id}"`);
   res.send(Buffer.from(rows[0].data));
 }));
+
+// Buyers have no account, so these sit before the token check.
+registerShopPagePublic(app, {
+  sql, mainSql, asHandler,
+  openShop: async (shopId, serve) => {
+    if (!shopId) return serve(!signupEnabled());
+    const account = signupEnabled() && SHOP_ID.test(shopId) ? await accountById(shopId) : null;
+    if (!account || account.status === 'suspended' || Date.now() > accessUntil(account)) return serve(false);
+    await ensureShopReady(shopId);
+    return runInShop(shopId, () => serve(true));
+  },
+});
 
 // Everything after this point requires a valid token — writes AND reads.
 // /api/cron/* self-guard with CRON_SECRET, so they bypass the till-token check
@@ -4335,7 +4351,7 @@ app.put('/api/settings', requireManagerForTillSettings, asHandler(async (req, re
   // on cold DBs to hit Vercel's 30s maxDuration.
   const BLOCKED = new Set([
     'authSecret', 'authVersion', 'orderCounter', 'pinHash', 'lastAutoBackupAt',
-    'clientWriteId', 'deviceId', 'hasPin', 'efrisToken',
+    'clientWriteId', 'deviceId', 'hasPin', 'efrisToken', 'shopPage',
   ]);
   let body = req.body || {};
   if (Array.isArray(body.expenseCategories)) {
@@ -4380,6 +4396,8 @@ app.put('/api/settings', requireManagerForTillSettings, asHandler(async (req, re
   // revoke-all, backups, restores) are audited where they happen instead.
   res.json({ success: true });
 }));
+
+registerShopPageOwner(app, { sql, mainSql, asHandler, requireManager, currentShop, audit });
 
 // === CREDIT PAYMENTS API ===
 function mapCreditPayment(r) {

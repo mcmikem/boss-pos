@@ -83,6 +83,10 @@
       "destination": "/api"
     },
     {
+      "source": "/s/(.*)",
+      "destination": "/shop.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

@@ -13,6 +13,9 @@ if (process.env.API_ONLY) {
   console.log(`\n  🏪 BOSS POS API server on port ${PORT}\n`);
 } else {
   app.use(express.static(join(__dirname, 'dist')));
+  app.get('/s/:slug', (req, res) => {
+    res.sendFile(join(__dirname, 'dist', 'shop.html'));
+  });
   app.get('*', (req, res) => {
     res.sendFile(join(__dirname, 'dist', 'index.html'));
   });

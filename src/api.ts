@@ -1,3 +1,4 @@
+import type { ShopPageState } from './utils/shopPage';
 import { Product, Supplier, SupplierPrice, StaffMember, Sale, Expense, ExpenseItem, StoreSettings, CreditPayment, TailoringOrder, DesignOrder, Booking, RepairJob, CashTransfer, CreditEat, ProductionRegister, WastageLog, MomoTransfer, Quote, type CloseSummary, type ProductionPlanRecord, type SaleItem } from './types';
 import type { OpenBill } from './utils/openBills';
 export type { CloseSummary, ProductionPlanRecord };
@@ -2163,3 +2164,13 @@ export const restoreApi = {
   preflight: (data: PortableExport | Record<string, unknown>) => api<RestorePreflight>('/api/restore/preflight', { method: 'POST', body: JSON.stringify(data) }),
   restore: (data: PortableExport | Record<string, unknown>) => api<RestorePreflight>('/api/restore', { method: 'POST', body: JSON.stringify(data) }),
 };
+
+// The online shop switch is saved straight away or not at all: it is never queued.
+async function shopPageCall(init?: RequestInit): Promise<ShopPageState> {
+  const res = await fetch('/api/shop-page', { ...init, headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader() } });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(data?.error || 'Could not reach the online shop');
+  return data as ShopPageState;
+}
+export const getShopPage = () => shopPageCall();
+export const saveShopPage = (page: ShopPageState) => shopPageCall({ method: 'PUT', body: JSON.stringify(page) });

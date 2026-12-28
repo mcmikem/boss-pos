@@ -394,6 +394,16 @@ export default defineConfig(() => {
       __BUILD_COMMIT__: JSON.stringify(buildCommit()),
     },
     plugins: [
+      {
+        // /s/<shop> is the buyer's page; production does the same in vercel.json.
+        name: 'shop-page-route',
+        configureServer(server: { middlewares: { use: (fn: (req: { url?: string }, res: unknown, next: () => void) => void) => void } }) {
+          server.middlewares.use((req, _res, next) => {
+            if (req.url?.startsWith('/s/')) req.url = '/shop.html';
+            next();
+          });
+        },
+      },
       react(),
       tailwindcss(),
       legacy({
@@ -441,6 +451,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/s\//],
           runtimeCaching: [
             // Product photos are immutable public assets — CacheFirst means the
             // till serves them instantly from the SW after the first fetch, so
@@ -488,6 +499,7 @@ export default defineConfig(() => {
     build: {
       chunkSizeWarningLimit: 600,
       rollupOptions: {
+        input: { main: path.resolve(__dirname, 'index.html'), shop: path.resolve(__dirname, 'shop.html') },
         output: {
           manualChunks: {
             react: ['react', 'react-dom'],

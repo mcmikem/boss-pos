@@ -19,7 +19,7 @@
     "test:guards": "node --test tests/frontend-upgrades.test.js",
     "smoke": "node scripts/smoke-prod.mjs",
     "verify:deployed": "node scripts/verify-deployed-fixes.mjs",
-    "sql": "node scripts/check-sql-interpolations.mjs api/index.js api/authz.js api/businessRules.js api/creditLimits.js api/efris.js api/operationsBusiness.js api/operationsRules.js api/procurementRules.js api/reportRange.js server.js",
+    "sql": "node scripts/check-sql-interpolations.mjs api/index.js api/authz.js api/businessRules.js api/creditLimits.js api/efris.js api/operationsBusiness.js api/operationsRules.js api/procurementRules.js api/reportRange.js api/shopPage.js server.js",
     "csp": "node scripts/check-csp.mjs",
     "deploy": "node scripts/deploy-cf.mjs",
     "dev:worker": "npx wrangler dev",
