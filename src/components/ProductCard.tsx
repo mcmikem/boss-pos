@@ -5,6 +5,8 @@ import { CATEGORY_VISUALS, DEFAULT_CATEGORY_VISUAL } from '../data/categoryVisua
 import { effectiveCost } from '../utils/recipe';
 
 interface ProductCardProps {
+  /** Sellers do not see buying prices or margins. */
+  hideCost?: boolean;
   product: Product;
   cart?: SaleItem[];
   formatCurrency: (val: number) => string;
@@ -40,7 +42,7 @@ export function marginForDisplay(input: {
   return { marginPct, worstMargin: worst ? worst.m : null, worstPrice: worst ? worst.p : null };
 }
 
-const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, onAddToCart, onAdjustQty, onOutOfStock, compact, pinned, onTogglePin, simple }: ProductCardProps) {
+const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, onAddToCart, onAdjustQty, onOutOfStock, compact, pinned, onTogglePin, simple, hideCost }: ProductCardProps) {
   const isLowStock = product.stockQty <= product.lowStockThreshold && !product.isService;
   const isOutOfStock = product.stockQty <= 0 && !product.isService;
   const hasVariants = !!product.variants && product.variants.length > 0;
@@ -258,13 +260,13 @@ const ProductCard = memo(function ProductCard({ product, cart, formatCurrency, o
           <div className="min-w-0 flex-1">
             {isLowStock && !isOutOfStock && !product.isService ? (
               <p className="text-[11px] font-semibold text-amber-400/90 mt-0.5 truncate">Only {product.stockQty} left</p>
-            ) : marginLabel !== null && marginPct !== null ? (
+            ) : !hideCost && marginLabel !== null && marginPct !== null ? (
               <p className={`text-[11px] font-bold mt-0.5 break-words ${worstVariantMargin != null && worstVariantMargin <= 0 ? 'text-rose-400' : marginPct <= 0 ? 'text-rose-400' : marginPct < 20 ? 'text-amber-400' : 'text-emerald-400'}`}>
                 {marginPct <= 0 ? 'Loss' : `+${marginLabel}`}
                 {worstVariantMargin != null && worstVariantMargin <= 0 && marginPct > 0 && worstPrice != null && ` at ${formatCurrency(worstPrice)}`}
               </p>
             ) : (
-              product.cost > 0 ? (
+              !hideCost && product.cost > 0 ? (
                 <p className="text-[11px] text-zinc-500 font-medium mt-0.5 truncate tabular-nums">{formatCurrency(product.cost)}</p>
               ) : (
                 !product.isService && <p className="text-[11px] text-zinc-500 font-medium mt-0.5 truncate">{product.stockQty} in stock</p>

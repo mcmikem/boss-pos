@@ -2062,10 +2062,10 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     if (!isSettingsOpen) return;
     try { setLockLog(readLockLog()); } catch {}
     backupsApi.latest().then((b) => setLastBackupAt(b.createdAt)).catch(() => {});
-    auditApi.list(30).then((entries) => setAuditEntries(entries)).catch(() => {});
+    if (isManager) auditApi.list(30).then((entries) => setAuditEntries(entries)).catch(() => {});
     sheetsApi.status().then(setSheetStatus).catch(() => setSheetStatus(null));
     efrisApi.config().then((c) => { setEfrisForm(c.config); setEfrisHasToken(c.hasToken); setEfrisToken(''); }).catch(() => {});
-  }, [isSettingsOpen]);
+  }, [isSettingsOpen, isManager]);
 
   const refreshSupport = useCallback(async () => {
     try { setClientErrors(readClientErrorLog()); } catch { setClientErrors([]); }

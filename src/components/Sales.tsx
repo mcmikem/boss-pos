@@ -562,7 +562,9 @@ export default function Sales({
     if (productionRegisters.length) {
       for (const r of productionRegisters) if (r.category) stocked.add(r.category);
     }
-    const real = categories.filter((c) => stocked.has(c));
+    // Include stocked categories the configured list does not name (starter
+    // services, for one). Leaving them out hid those items, search included.
+    const real = [...categories.filter((c) => stocked.has(c)), ...[...stocked].filter((c) => !categories.includes(c))];
     // Nothing stocked yet: keep the configured list so a new shop can still be
     // navigated (and so the empty state has somewhere to send them).
     const available = real.length ? real : categories;
@@ -1133,6 +1135,38 @@ export default function Sales({
       });
     }
   };
+
+  // A USB or Bluetooth scanner is a keyboard: it types the code and presses
+  // Enter. In the search box that must add the item, not just filter to it.
+  const scanRef = useRef(handleBarcodeScanned);
+  scanRef.current = handleBarcodeScanned;
+  const handleSearchEnter = () => {
+    const code = searchQuery.trim();
+    const known = catalog.some(p => p.barcode === code || p.imei === code);
+    if (!code || !(known || /^\d{8,}$/.test(code))) return;
+    handleBarcodeScanned(code);
+    setSearchQuery('');
+  };
+
+  // With no box selected, only keys arriving faster than a person types count.
+  useEffect(() => {
+    let code = '';
+    let last = 0;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const now = Date.now();
+      if (now - last > 50) code = '';
+      last = now;
+      if (e.key === 'Enter') {
+        if (code.length >= 6) { e.preventDefault(); scanRef.current(code); }
+        code = '';
+      } else if (e.key.length === 1) code += e.key;
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const handleAdjustQty = (productId: string, variantId: string | undefined, delta: number) => {
     const product = products.find(p => p.id === productId);
@@ -2044,6 +2078,7 @@ export default function Sales({
               placeholder={t(lang, 'searchAll')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleSearchEnter(); }}
                className="w-full bg-[#141414] border border-white/5 text-gold-light focus:border-gold-brand focus-visible:outline-none h-12 lg:h-14 pl-10 pr-3 rounded-xl !text-base lg:!text-lg transition-all outline-none"
               id="search-inventory-input"
             />
@@ -2717,6 +2752,7 @@ export default function Sales({
                         pinned={pinnedIds.includes(product.id)}
                         onTogglePin={!simple && featsOn('fastSellers') ? togglePin : undefined}
                         simple={simple}
+                        hideCost={hideProfit}
                       />
                     ))}
                   </div>
@@ -3024,6 +3060,7 @@ export default function Sales({
                     key={product.id}
                     product={product}
                     compact
+                    hideCost={hideProfit}
                     cart={cart}
                     formatCurrency={formatCurrency}
                     onAddToCart={handleAddToCart}
