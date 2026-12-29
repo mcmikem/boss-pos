@@ -773,8 +773,8 @@ export default function Inventory({
           onBack={() => setShowStocktake(false)} />
       ) : (
       <>
-      <section className="flex flex-col sm:flex-row gap-4 justify-between sm:items-center">
-        <div className="relative flex-1">
+      <section className="flex flex-col lg:flex-row gap-4 justify-between lg:items-center">
+        <div className="relative flex-1 lg:min-w-48">
           <input type="text" placeholder="Search stock" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
             aria-label="Search stock by name, category, supplier, or barcode"
             className="w-full bg-[#141414] border border-white/5 text-gold-light focus:border-gold-brand focus:ring-1 focus:ring-gold-brand h-12 pl-11 pr-4 rounded-2xl !text-base transition-all outline-none" />

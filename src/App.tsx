@@ -3944,18 +3944,20 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       } as Record<string, string>}
     >
       <header className="bg-[#141414] border-b border-white/5 sticky top-0 z-50 flex justify-between items-center gap-2 px-3 sm:px-4 py-2 h-14 w-full overflow-hidden">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 sm:flex-none">
-          <h1 className="text-sm md:text-base font-black text-gold-brand uppercase tracking-tighter font-display truncate min-w-0 sm:shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-none">
+          <h1 className="text-sm md:text-base font-black text-gold-brand uppercase tracking-tighter font-display truncate min-w-0 lg:shrink-0">
             {settings.shopName}
           </h1>
           {SCREEN_TITLES[activeTab] && (
-            <span aria-current="page" title={SCREEN_TITLES[activeTab]?.hint} className="text-[10px] font-black uppercase tracking-widest text-zinc-300 bg-white/5 border border-white/10 rounded-full px-2 py-0.5 shrink-0 whitespace-nowrap cursor-help hidden sm:inline-block">
+            <span aria-current="page" title={SCREEN_TITLES[activeTab]?.hint} className="text-[10px] font-black uppercase tracking-widest text-zinc-300 bg-white/5 border border-white/10 rounded-full px-2 py-0.5 shrink-0 whitespace-nowrap cursor-help hidden lg:inline-block">
               {SCREEN_TITLES[activeTab].title}
             </span>
           )}
-          <span className="hidden sm:inline-block text-[8px] bg-gold-brand/10 text-gold-brand font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans">
-            {settings.vibe}
-          </span>
+          {settings.vibe && (
+            <span className="hidden lg:inline-block text-[8px] bg-gold-brand/10 text-gold-brand font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans">
+              {settings.vibe}
+            </span>
+          )}
           {/* This was an 8px digit with the word hidden on phones, so on a
               cheap Android the only sign that sales were still queued was a
               smudge. And the offline banner beside it is driven by
@@ -3974,23 +3976,23 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               Offline
             </span>
           ) : lastSyncedAt ? (
-            <span className="hidden md:inline-block text-[8px] bg-emerald-950/40 text-emerald-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-emerald-500/30" title="Latest server sync time">
+            <span className="hidden lg:inline-block text-[8px] bg-emerald-950/40 text-emerald-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-emerald-500/30" title="Latest server sync time">
               Synced {formatSyncedAgo(lastSyncedAt)}
             </span>
           ) : null}
           {cart.length > 0 && (
             <button onClick={() => setActiveTab('sales')} title="Go to cart"
               aria-label={`Cart total ${formatCurrency(cart.reduce((s, i) => s + i.lineTotal, 0))}. Go to sell screen.`}
-              className="hidden sm:inline-block text-[8px] bg-gold-brand/10 text-gold-brand font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-gold-brand/30 hover:bg-gold-brand/20 transition-all cursor-pointer tabular-nums">
+              className="hidden lg:inline-block text-[8px] bg-gold-brand/10 text-gold-brand font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-gold-brand/30 hover:bg-gold-brand/20 transition-all cursor-pointer tabular-nums">
               Cart • {formatCurrency(cart.reduce((s, i) => s + i.lineTotal, 0))}
             </button>
           )}
           <button onClick={() => { setShowGlobalSearch(true); setGlobalQuery(''); }} aria-label="Search products, customers, sales"
-            className="hidden sm:inline-block text-[10px] bg-white/5 text-zinc-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-white/10 hover:bg-white/10 hover:text-white transition-all cursor-pointer">
+            className="hidden lg:inline-block text-[10px] bg-white/5 text-zinc-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-white/10 hover:bg-white/10 hover:text-white transition-all cursor-pointer">
             🔍
           </button>
           <button onClick={() => setShowHelp(true)} aria-label="Help and guide"
-            className="hidden sm:inline-block text-[10px] bg-white/5 text-zinc-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-white/10 hover:bg-white/10 hover:text-white transition-all cursor-pointer">
+            className="hidden lg:inline-block text-[10px] bg-white/5 text-zinc-400 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-widest font-sans border border-white/10 hover:bg-white/10 hover:text-white transition-all cursor-pointer">
             ?
           </button>
           {openTill && (
@@ -4012,14 +4014,14 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           <button onClick={() => setShowTillCheck(true)}
             title="Check this till — connection, and anything still waiting to save"
             aria-label="Check this till"
-            className="hidden sm:flex h-8 w-8 rounded-lg border border-white/10 text-zinc-400 hover:text-gold-brand hover:border-gold-brand/40 items-center justify-center shrink-0 cursor-pointer">
+            className="hidden lg:flex h-8 w-8 rounded-lg border border-white/10 text-zinc-400 hover:text-gold-brand hover:border-gold-brand/40 items-center justify-center shrink-0 cursor-pointer">
             <Wrench className="w-4 h-4" />
           </button>
-          {/* Phones: initials open one menu (seller, search, settings) so the
+          {/* Phones and tablets: initials open one menu (seller, search, settings) so the
               shop name has room. */}
           <button type="button" onClick={() => setShowPhoneMenu((v) => !v)} aria-haspopup="menu" aria-expanded={showPhoneMenu}
             aria-label={`Menu. ${activeStaff ? `${activeStaff.name}, ${isManager ? 'manager' : 'cashier'}` : staffName || 'no seller signed in'}`}
-            className="sm:hidden flex items-center gap-1.5 min-h-10 px-2.5 bg-[#0A0A0A] border border-white/5 rounded-xl text-xs font-black uppercase text-zinc-200 shrink-0 cursor-pointer">
+            className="lg:hidden flex items-center gap-1.5 min-h-10 px-2.5 bg-[#0A0A0A] border border-white/5 rounded-xl text-xs font-black uppercase text-zinc-200 shrink-0 cursor-pointer">
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeStaff ? 'bg-emerald-400' : 'bg-amber-500'}`} />
             {(activeStaff?.name || staffName || '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('')}
             {staffConfigured && (
@@ -4036,7 +4038,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             aria-label={staffConfigured
               ? `Switch seller. Currently ${activeStaff ? `${activeStaff.name}, ${isManager ? 'manager' : 'cashier'}` : 'till PIN only, no seller signed in'}`
               : 'Set seller name'}
-            className="hidden sm:flex items-center gap-1.5 h-7 px-2 sm:px-2.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 rounded-lg text-[10px] font-black uppercase tracking-wider text-zinc-300 hover:text-gold-brand transition-all cursor-pointer min-w-0">
+            className="hidden lg:flex items-center gap-1.5 h-7 px-2 sm:px-2.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 rounded-lg text-[10px] font-black uppercase tracking-wider text-zinc-300 hover:text-gold-brand transition-all cursor-pointer min-w-0">
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeStaff ? 'bg-emerald-400' : 'bg-amber-500'}`} />
             <span className="max-w-[56px] min-[400px]:max-w-[90px] sm:max-w-[120px] truncate">{activeStaff?.name || staffName || 'Till only'}</span>
             {/* Who this phone is signed in as, in words. "Till only" is the one
@@ -4050,7 +4052,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           <NotificationsBell onNavigate={(t) => setActiveTab(t)} />
           {isManager && (
             <button onClick={() => { refreshCloseSummaries(); setShowSummaryInbox(true); }}
-              className={`relative min-h-10 min-w-10 items-center justify-center bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0 ${unreadSummaries.length > 0 ? 'flex' : 'hidden sm:flex'}`}
+              className={`relative min-h-10 min-w-10 items-center justify-center bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0 ${unreadSummaries.length > 0 ? 'flex' : 'hidden lg:flex'}`}
               title={unreadSummaries.length > 0 ? `${unreadSummaries.length} unread close ${unreadSummaries.length === 1 ? 'summary' : 'summaries'}` : 'Close summaries'}
               aria-label={unreadSummaries.length > 0 ? `Close summaries, ${unreadSummaries.length} unread` : 'Close summaries'}>
               <Mail className="w-4 h-4" />
@@ -4065,16 +4067,16 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             const next = theme === 'light' ? 'dark' : 'light';
             setTheme(next);
             try { localStorage.setItem(THEME_KEY, next); } catch {}
-          }} className="hidden sm:block p-1.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} aria-label="Toggle dark mode">
+          }} className="hidden lg:block p-1.5 bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} aria-label="Toggle dark mode">
             {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
           </button>
-          <button onClick={() => setIsSettingsOpen(true)} aria-label="Settings" className="hidden sm:flex min-h-10 min-w-10 items-center justify-center bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title="Settings" id="settings-gear-btn">
+          <button onClick={() => setIsSettingsOpen(true)} aria-label="Settings" className="hidden lg:flex min-h-10 min-w-10 items-center justify-center bg-[#0A0A0A] border border-white/5 hover:border-gold-brand/40 text-zinc-400 hover:text-gold-brand rounded-xl transition-all cursor-pointer shrink-0" title="Settings" id="settings-gear-btn">
             <Settings className="w-4 h-4" />
           </button>
         </div>
       </header>
       {showPhoneMenu && (
-        <div className="sm:hidden fixed inset-0 z-[60]" onClick={() => setShowPhoneMenu(false)}>
+        <div className="lg:hidden fixed inset-0 z-[60]" onClick={() => setShowPhoneMenu(false)}>
           <div role="menu" className="absolute right-3 top-14 w-56 bg-[#141414] border border-white/10 rounded-2xl p-1.5 shadow-2xl">
             <p className="px-3 py-2 text-xs font-bold text-zinc-400 break-words">{activeStaff?.name || staffName || 'No seller signed in'}</p>
             {[
