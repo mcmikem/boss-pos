@@ -696,10 +696,10 @@ const colorsMap: { [key: string]: string } = {
       )}
       <section className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 sm:gap-4">
         <div className="min-w-0">
-          <h2 className="text-2xl sm:text-3xl font-black text-white uppercase tracking-tight font-display truncate">
+          <h2 className="text-lg font-black text-white uppercase tracking-tight font-display truncate">
             {showSuppliers ? 'Suppliers' : 'Reports'}
           </h2>
-          <p className="text-sm text-zinc-400 mt-1 font-bold tracking-wider">
+          <p className="text-xs text-zinc-500 font-bold">
             {showSuppliers ? 'Manage your suppliers' : 'What sold, profit & expenses'}
           </p>
         </div>

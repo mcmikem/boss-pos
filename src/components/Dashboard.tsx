@@ -20,6 +20,7 @@ import { cashGiven } from '../utils/receipt';
 import { eateryDayClose } from '../utils/eateryClose';
 import { isLiveSale } from '../utils/saleStatus';
 import ReceiptModal from './ReceiptModal';
+import { ScreenHeader } from './Design';
 import { confirmDialog, promptDialog } from './Dialog';
 import { CATEGORY_VISUALS, DEFAULT_CATEGORY_VISUAL } from '../data/categoryVisuals';
 import { serviceCategoryOf } from '../utils/serviceCategories';
@@ -205,16 +206,7 @@ export default function Dashboard({
 
   return (
     <div className="space-y-6 animate-fade-in" id="dashboard-tab-content">
-      <section className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
-        <div>
-          <p className="text-xs font-bold text-gold-brand uppercase tracking-widest mb-1 font-display">
-            {settings.shopName || 'My Shop'}
-          </p>
-          <h2 className="text-3xl font-black text-white uppercase tracking-tight font-display">
-            {t(settings.language, 'todaysSummary')}
-          </h2>
-        </div>
-        
+      <ScreenHeader icon={<Receipt className="w-5 h-5" />} title={t(settings.language, 'todaysSummary')} sub={settings.shopName || 'My Shop'}>
         {sales.length > 0 && (
           <button 
             onClick={() => setShowRepeatConfirm(true)}
@@ -225,7 +217,7 @@ export default function Dashboard({
             Repeat Last Sale
           </button>
         )}
-      </section>
+      </ScreenHeader>
 
       {/* Hero number: the one figure that matters most today. */}
       <section className="boss-card p-5 rounded-2xl border border-gold-brand/30 bg-gold-brand/5">

@@ -2878,7 +2878,7 @@ export default function Sales({
             )}
           </div>
 
-          <div className="flex-1 min-h-[9.5rem] overflow-y-auto pr-1 space-y-3 scrollbar">
+          <div className={`flex-1 overflow-y-auto pr-1 space-y-3 scrollbar ${cart.length ? 'min-h-[5.5rem]' : 'min-h-[9.5rem]'}`}>
             {renderParkedRows()}
             {cart.map(renderCartItem)}
             {cart.length === 0 && (

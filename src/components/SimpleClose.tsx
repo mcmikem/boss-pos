@@ -1,7 +1,8 @@
 // Close day in three questions: what should be there, what is there, and what
 // stays for tomorrow. Everything else is behind "Details".
 import { useState, type ReactNode } from 'react';
-import { Check, Smartphone, Crown, Users, Landmark } from 'lucide-react';
+import { Check, Smartphone, Crown, Users, Landmark, LayoutGrid } from 'lucide-react';
+import { MoneyHero, ScreenHeader, PRIMARY_ACTION_CLASS } from './Design';
 import type { Move, MoneyPlace } from '../utils/closeSplit';
 
 interface Props {
@@ -45,7 +46,10 @@ interface Props {
 }
 
 const digits = (v: string) => v.replace(/\D/g, '').slice(0, 10);
-const card = 'rounded-2xl border border-white/10 bg-[#111] p-4';
+// Same card, label and button styles as Stock, Spend and Sales.
+const card = 'rounded-3xl border border-white/5 bg-[#141414] p-5';
+const step = 'block text-[11px] font-black text-zinc-400 uppercase tracking-widest';
+const secondary = 'h-12 rounded-2xl bg-[#141414] border border-white/5 hover:border-gold-brand/40 text-xs font-black uppercase tracking-wider text-zinc-300 cursor-pointer';
 const money = 'w-full h-14 rounded-xl bg-[#0A0A0A] border border-white/10 px-3 text-2xl font-black text-white text-center tabular-nums outline-none focus:border-gold-brand';
 
 const PLACES: Record<MoneyPlace, { label: string; Icon: typeof Crown }> = {
@@ -72,7 +76,7 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
     <div className="flex gap-2 overflow-x-auto" role="group" aria-label="Which part of the business">
       {['', ...areas].map((name) => (
         <button key={name || 'all'} type="button" aria-pressed={area === name} onClick={() => { onArea(name); setCounted(''); setKeep(''); setAmounts({}); }}
-          className={`h-11 px-4 shrink-0 rounded-xl border-2 text-sm font-bold ${area === name ? 'border-gold-brand bg-gold-brand/15 text-white' : 'border-white/5 text-zinc-400'}`}>
+          className={`h-11 px-4 shrink-0 rounded-2xl border text-xs font-black uppercase tracking-wider cursor-pointer ${area === name ? 'border-gold-brand bg-gold-brand text-black' : 'border-white/5 bg-[#141414] text-zinc-400'}`}>
           {name || 'Whole shop'}
         </button>
       ))}
@@ -81,7 +85,7 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
   const jobButtons = (
     <div className="grid grid-cols-2 gap-2">
       {jobs.map((job) => (
-        <button key={job.label} type="button" onClick={job.open} className="h-12 rounded-xl border border-white/10 text-sm font-bold text-zinc-200">{job.label}</button>
+        <button key={job.label} type="button" onClick={job.open} className={secondary}>{job.label}</button>
       ))}
     </div>
   );
@@ -104,100 +108,109 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
   }
 
   return (
-    <div className="max-w-md mx-auto space-y-3">
-      <h2 className="text-2xl font-black text-white">Close the day</h2>
+    <div className="max-w-md md:max-w-5xl mx-auto space-y-4">
+      <ScreenHeader icon={<LayoutGrid className="w-5 h-5" />} title="Close the day" sub="Count the cash, then finish" />
       {chips}
-      <div className={card}>
-        <p className="text-sm text-zinc-400">Sold today (not on credit)</p>
-        <p className="text-3xl font-black text-gold-brand tabular-nums">{formatCurrency(soldToday)}</p>
-        {onPhone > 0 && <p className="text-sm text-zinc-400">{formatCurrency(onPhone)} of it on mobile money</p>}
-        {debtsPaidPhone > 0 && <p className="text-sm text-zinc-400">{formatCurrency(debtsPaidPhone)} of old debts paid on mobile money</p>}
-      </div>
-      {children}
-      <div className={card}>
-        <label className="block text-base font-bold text-white mb-1" htmlFor="close-counted">1. Count the cash</label>
-        {!blind && (
-          <>
-            <p className="text-sm text-zinc-400">You should have <b className="text-white">{formatCurrency(shouldHave)}</b></p>
-            <p className="text-xs text-zinc-500 mb-2">
-              Start of day {formatCurrency(startOfDay)} + cash sales {formatCurrency(cashSales)}
-              {debtsPaid > 0 && ` + debts paid ${formatCurrency(debtsPaid)}`}
-              {spent > 0 && ` − spending ${formatCurrency(spent)}`}
-              {movedEarlier > 0 && ` − already moved ${formatCurrency(movedEarlier)}`}
-            </p>
-            {/* "You should have 0" hid a sum that had gone below zero. */}
-            {startOfDay + cashSales + debtsPaid - spent - movedEarlier < 0 && (
-              <p role="alert" className="text-sm font-bold text-amber-300 mb-2">
-                {formatCurrency(spent + movedEarlier - startOfDay - cashSales - debtsPaid)} more went out than the drawer had. Was some of it paid from somewhere else? Check Spend.
+      {/* One column on a phone, in this order. From a tablet up the day's
+          figures and jobs sit on the left and the counting on the right. */}
+      <div className="grid gap-3 md:grid-cols-2 md:grid-rows-[auto_1fr] md:gap-x-5 md:items-start">
+        <div className="space-y-3 min-w-0 md:col-start-1">
+          <div className={card}>
+            <MoneyHero label="Sold today (not on credit)" value={formatCurrency(soldToday)} tone="gold" />
+            {onPhone > 0 && <p className="text-sm text-zinc-400">{formatCurrency(onPhone)} of it on mobile money</p>}
+            {debtsPaidPhone > 0 && <p className="text-sm text-zinc-400">{formatCurrency(debtsPaidPhone)} of old debts paid on mobile money</p>}
+          </div>
+          {children}
+        </div>
+        <div className="space-y-3 min-w-0 md:col-start-2 md:row-start-1 md:row-span-2">
+          <div className={card}>
+            <label className={`${step} mb-2`} htmlFor="close-counted">1. Count the cash</label>
+            {!blind && (
+              <>
+                <p className="text-sm text-zinc-400">You should have <b className="text-white">{formatCurrency(shouldHave)}</b></p>
+                <p className="text-xs text-zinc-500 mb-2">
+                  Start of day {formatCurrency(startOfDay)} + cash sales {formatCurrency(cashSales)}
+                  {debtsPaid > 0 && ` + debts paid ${formatCurrency(debtsPaid)}`}
+                  {spent > 0 && ` − spending ${formatCurrency(spent)}`}
+                  {movedEarlier > 0 && ` − already moved ${formatCurrency(movedEarlier)}`}
+                </p>
+                {/* "You should have 0" hid a sum that had gone below zero. */}
+                {startOfDay + cashSales + debtsPaid - spent - movedEarlier < 0 && (
+                  <p role="alert" className="text-sm font-bold text-amber-300 mb-2">
+                    {formatCurrency(spent + movedEarlier - startOfDay - cashSales - debtsPaid)} more went out than the drawer had. Was some of it paid from somewhere else? Check Spend.
+                  </p>
+                )}
+              </>
+            )}
+            <input id="close-counted" className={money} inputMode="numeric" placeholder="0" value={counted} onChange={(e) => setCounted(digits(e.target.value))} />
+            {!blind && (
+              <button type="button" onClick={() => setCounted(String(shouldHave))} className={`mt-2 w-full ${secondary}`}>
+                It is all there
+              </button>
+            )}
+            {!blind && counted !== '' && (
+              <p role="status" className={`mt-2 text-center text-lg font-black ${difference === 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {difference === 0 ? '✓ Correct' : `${formatCurrency(Math.abs(difference))} ${difference < 0 ? 'missing' : 'extra'}`}
               </p>
             )}
-          </>
-        )}
-        <input id="close-counted" className={money} inputMode="numeric" placeholder="0" value={counted} onChange={(e) => setCounted(digits(e.target.value))} />
-        {!blind && (
-          <button type="button" onClick={() => setCounted(String(shouldHave))} className="mt-2 w-full h-11 rounded-xl border border-white/10 text-sm font-bold text-zinc-200">
-            It is all there
-          </button>
-        )}
-        {!blind && counted !== '' && (
-          <p role="status" className={`mt-2 text-center text-lg font-black ${difference === 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-            {difference === 0 ? '✓ Correct' : `${formatCurrency(Math.abs(difference))} ${difference < 0 ? 'missing' : 'extra'}`}
-          </p>
-        )}
-      </div>
-      {canKeep && (
-        <div className={card}>
-          <label className="block text-base font-bold text-white mb-2" htmlFor="close-keep">2. Leave for tomorrow</label>
-          <input id="close-keep" className={money} inputMode="numeric" placeholder="0" value={keep} onChange={(e) => setKeep(digits(e.target.value))} />
-        </div>
-      )}
-      {counted !== '' && rest > 0 && (
-        <div className={card}>
-          <p className="text-base font-bold text-white">{canKeep ? 3 : 2}. Where does the rest go?</p>
-          <p className="text-sm text-zinc-400 mb-3">{formatCurrency(rest)}</p>
-          {shown.length === 0 && <p className="text-sm text-zinc-300">Give it to the manager.</p>}
-          <div className="space-y-2">
-            {shown.map((place) => {
-              const { label, Icon } = PLACES[place];
-              return (
-                <div key={place} className="flex items-center gap-2">
-                  <button type="button" aria-label={`All to ${label}`}
-                    onClick={() => setAmounts({ [place]: String(rest) })}
-                    className="flex-1 min-w-0 h-12 flex items-center gap-2 px-3 rounded-xl border border-white/10 text-sm font-bold text-white">
-                    <Icon className="w-5 h-5 shrink-0 text-gold-brand" aria-hidden="true" />
-                    <span className="truncate">{place === 'owner' && ownerName ? ownerName : label}</span>
-                  </button>
-                  <input className="w-28 h-12 rounded-xl bg-[#0A0A0A] border border-white/10 px-2 text-right text-base font-black text-white tabular-nums outline-none focus:border-gold-brand"
-                    inputMode="numeric" placeholder="0" aria-label={`Amount to ${label}`} value={amounts[place] || ''}
-                    onChange={(e) => setAmounts((v) => ({ ...v, [place]: digits(e.target.value) }))} />
-                </div>
-              );
-            })}
-            {Number(amounts.manager || 0) > 0 && (
-              <select aria-label="Which manager" value={managerId} onChange={(e) => setManagerId(e.target.value)}
-                className="w-full h-12 rounded-xl bg-[#0A0A0A] border border-white/10 px-3 text-base text-white">
-                <option value="">Which manager?</option>
-                {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-              </select>
-            )}
           </div>
-          {shown.length > 0 && remaining > 0 && <p className="mt-2 text-sm text-zinc-400">{formatCurrency(remaining)} stays in the drawer</p>}
-          {remaining < 0 && <p role="alert" className="mt-2 text-sm font-bold text-rose-400">{formatCurrency(-remaining)} too much</p>}
+          {canKeep && (
+            <div className={card}>
+              <label className={`${step} mb-2`} htmlFor="close-keep">2. Leave for tomorrow</label>
+              <input id="close-keep" className={money} inputMode="numeric" placeholder="0" value={keep} onChange={(e) => setKeep(digits(e.target.value))} />
         </div>
-      )}
-      <button disabled={busy || counted === '' || remaining < 0 || needsManager} onClick={async () => {
-          setBusy(true);
-          try {
-            // Anything already saved must not be sent a second time.
-            if (!(await onFinish(have, Number(keep || 0), shown.map((to) => ({ to, amount: Number(amounts[to] || 0) })), managerId))) setAmounts({});
-          } finally { setBusy(false); }
-        }}
-        className="w-full h-16 rounded-2xl bg-gold-brand text-black text-xl font-black disabled:opacity-40">
-        {busy ? 'Saving…' : 'Finish day'}
-      </button>
-      {jobButtons}
-      {onShare && <button onClick={onShare} className="w-full h-11 text-sm font-bold text-emerald-400">Send to owner on WhatsApp</button>}
-      <button onClick={onDetails} className="w-full h-11 text-sm font-bold text-zinc-400">All details</button>
+          )}
+          {counted !== '' && rest > 0 && (
+            <div className={card}>
+              <p className={step}>{canKeep ? 3 : 2}. Where does the rest go?</p>
+              <p className="text-sm text-zinc-400 mb-3">{formatCurrency(rest)}</p>
+              {shown.length === 0 && <p className="text-sm text-zinc-300">Give it to the manager.</p>}
+              <div className="space-y-2">
+                {shown.map((place) => {
+                  const { label, Icon } = PLACES[place];
+                  return (
+                    <div key={place} className="flex items-center gap-2">
+                      <button type="button" aria-label={`All to ${label}`}
+                        onClick={() => setAmounts({ [place]: String(rest) })}
+                        className="flex-1 min-w-0 h-12 flex items-center gap-2 px-3 rounded-xl border border-white/10 text-sm font-bold text-white">
+                        <Icon className="w-5 h-5 shrink-0 text-gold-brand" aria-hidden="true" />
+                        <span className="truncate">{place === 'owner' && ownerName ? ownerName : label}</span>
+                      </button>
+                      <input className="w-28 h-12 rounded-xl bg-[#0A0A0A] border border-white/10 px-2 text-right text-base font-black text-white tabular-nums outline-none focus:border-gold-brand"
+                        inputMode="numeric" placeholder="0" aria-label={`Amount to ${label}`} value={amounts[place] || ''}
+                        onChange={(e) => setAmounts((v) => ({ ...v, [place]: digits(e.target.value) }))} />
+                    </div>
+                  );
+                })}
+                {Number(amounts.manager || 0) > 0 && (
+                  <select aria-label="Which manager" value={managerId} onChange={(e) => setManagerId(e.target.value)}
+                    className="w-full h-12 rounded-xl bg-[#0A0A0A] border border-white/10 px-3 text-base text-white">
+                    <option value="">Which manager?</option>
+                    {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                )}
+              </div>
+              {shown.length > 0 && remaining > 0 && <p className="mt-2 text-sm text-zinc-400">{formatCurrency(remaining)} stays in the drawer</p>}
+              {remaining < 0 && <p role="alert" className="mt-2 text-sm font-bold text-rose-400">{formatCurrency(-remaining)} too much</p>}
+        </div>
+          )}
+          <button disabled={busy || counted === '' || remaining < 0 || needsManager} onClick={async () => {
+              setBusy(true);
+              try {
+                // Anything already saved must not be sent a second time.
+                if (!(await onFinish(have, Number(keep || 0), shown.map((to) => ({ to, amount: Number(amounts[to] || 0) })), managerId))) setAmounts({});
+              } finally { setBusy(false); }
+            }}
+            className={`${PRIMARY_ACTION_CLASS} !h-14 !rounded-2xl`}>
+            {busy ? 'Saving…' : 'Finish day'}
+          </button>
+        </div>
+        <div className="space-y-3 min-w-0 md:col-start-1">
+          {jobButtons}
+          {onShare && <button onClick={onShare} className="w-full h-11 text-sm font-bold text-emerald-400">Send to owner on WhatsApp</button>}
+          <button onClick={onDetails} className="w-full h-11 text-sm font-bold text-zinc-400">All details</button>
+        </div>
+          </div>
     </div>
   );
 }

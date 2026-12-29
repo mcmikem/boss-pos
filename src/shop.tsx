@@ -31,7 +31,7 @@ export function ShopPage({ slug }: { slug: string }) {
   const found = shop.products.filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
 
   return (
-    <main className="mx-auto max-w-2xl p-4 space-y-4 text-white">
+    <main className="mx-auto max-w-2xl lg:max-w-5xl p-4 space-y-4 text-white">
       <header className="space-y-3">
         <div className="flex items-center gap-3">
           {shop.logo && <img src={shop.logo} alt="" className="w-14 h-14 rounded-2xl object-cover shrink-0" />}
@@ -52,7 +52,7 @@ export function ShopPage({ slug }: { slug: string }) {
         </label>
       )}
       {found.length === 0 && <p className="py-8 text-center text-zinc-500">{shop.products.length ? 'Nothing by that name.' : 'No products yet.'}</p>}
-      <ul className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
         {found.map((p, i) => (
           <li key={`${p.name}-${i}`} className="rounded-2xl bg-[#171717] p-2 flex flex-col gap-1">
             {p.photo

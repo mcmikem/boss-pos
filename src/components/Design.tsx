@@ -115,3 +115,19 @@ export function PrimaryAction({
     </button>
   );
 }
+
+// The heading every main screen opens with, so they read as one app.
+export function ScreenHeader({ icon, title, sub, children }: { icon: ReactNode; title: ReactNode; sub?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <div className="w-11 h-11 shrink-0 rounded-xl bg-amber-950/40 border border-amber-800/40 flex items-center justify-center text-amber-400" aria-hidden="true">
+        {icon}
+      </div>
+      <div className="min-w-[10rem] flex-1">
+        <h2 className="text-lg font-black text-white uppercase tracking-tight font-display">{title}</h2>
+        {sub && <p className="text-xs text-zinc-500 font-bold truncate">{sub}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}

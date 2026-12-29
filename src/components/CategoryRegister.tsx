@@ -1448,7 +1448,7 @@ export default function CategoryRegister({
   }
 
   return (
-    <div className="space-y-6 max-w-3xl mx-auto">
+    <div className="space-y-6 max-w-5xl mx-auto">
       <button onClick={() => setShowDetails(false)} className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">← Simple close</button>
       {/* Header */}
       <div className="flex items-center gap-3">

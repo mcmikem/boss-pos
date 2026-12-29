@@ -14,6 +14,7 @@ import { LABELS, MoneyHero, MoneyStat } from './Design';
 import { staleProducts } from '../utils/stale';
 import { quotesForProduct, bestQuoteFor, restockQtyFor, buildRestockMessage, supplierWhatsAppUrl } from '../utils/suppliers';
 import { parseProductsCsv, PRODUCTS_TEMPLATE, type ImportResult } from '../utils/csvImport';
+import { ScreenHeader } from './Design';
 import { downloadBlob } from '../utils/download';
 import { getPriceHistory } from '../utils/priceHistory';
 import { readAdjustLog, logAdjustment } from '../utils/adjustLog';
@@ -559,6 +560,12 @@ export default function Inventory({
 
   // Stocked categories the configured list does not name (starter "Services")
   // must be choosable too, or nothing can be added beside them.
+  // The category this shop stocks most, offered first when adding items.
+  const usualCategory = () => {
+    const counts = new Map<string, number>();
+    products.forEach(pr => counts.set(pr.category, (counts.get(pr.category) || 0) + 1));
+    return [...counts].sort((a, b) => b[1] - a[1]).map(([c]) => c).find(Boolean);
+  };
   const categoriesList = [...new Set([...categories, ...products.map((p) => p.category).filter(Boolean) as string[]])];
 
   const sanitizeRecipe = (recipe: Recipe | null): Recipe | undefined => {
@@ -773,6 +780,7 @@ export default function Inventory({
           onBack={() => setShowStocktake(false)} />
       ) : (
       <>
+      <ScreenHeader icon={<Package className="w-5 h-5" />} title="Stock" sub={`${products.length} item${products.length === 1 ? '' : 's'}`} />
       <section className="flex flex-col lg:flex-row gap-4 justify-between lg:items-center">
         <div className="relative flex-1 lg:min-w-48">
           <input type="text" placeholder="Search stock" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
@@ -785,15 +793,13 @@ export default function Inventory({
             reach them. Count is the stocktake. */}
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap shrink-0">
           <button onClick={() => {
-            const counts = new Map<string, number>();
-            products.forEach(pr => counts.set(pr.category, (counts.get(pr.category) || 0) + 1));
-            const usual = [...counts].sort((a, b) => b[1] - a[1]).map(([c]) => c).find(c => categoriesList.includes(c));
+            const usual = usualCategory();
             if (usual && !newName) setNewCategory(usual);
             setQuickMode(true); setIsAddingNew(true); }} id="tour-add-product"
             className="h-12 px-5 rounded-2xl bg-gold-brand text-black text-xs font-black uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer">
             <Plus className="w-4 h-4" /> Add item
           </button>
-          <button onClick={() => { setBulkCategory(categories[0] || ''); setBulkRows([{ name: '', price: '' }]); setShowBulk(true); }}
+          <button onClick={() => { setBulkCategory(usualCategory() || categories[0] || ''); setBulkRows([{ name: '', price: '' }]); setShowBulk(true); }}
             className="h-12 px-4 bg-[#141414] border border-white/5 hover:border-gold-brand/40 text-zinc-300 font-black rounded-2xl text-xs uppercase tracking-wider transition-all active:scale-95 cursor-pointer touch-target flex items-center gap-1.5"
             title="Bale day: add many products fast, details later">
             <Plus className="w-4 h-4" /> Bulk
@@ -926,7 +932,7 @@ export default function Inventory({
           <span className="text-xs text-zinc-500 font-bold uppercase tabular-nums">{processedProducts.length} of {products.length} items{searchQuery.trim() ? ` for “${searchQuery.trim().slice(0, 20)}”` : ''}{expiringOnly ? ' • expiring' : ''}</span>
         </div>
 
-        <div className="space-y-2">
+        <div className="grid gap-2 lg:grid-cols-2">
           {processedProducts.map(product => {
             const isLowStock = product.stockQty <= product.lowStockThreshold && !product.isService;
             const isOutOfStock = product.stockQty <= 0 && !product.isService;
@@ -1032,7 +1038,7 @@ export default function Inventory({
               <label className="block text-xs text-zinc-400 font-bold uppercase mb-1.5">Category for all rows</label>
               <select value={bulkCategory} onChange={(e) => setBulkCategory(e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-800 text-gold-light rounded-xl h-10 px-3 text-xs focus:border-gold-brand focus:outline-none font-bold">
-                {categories.map(c => <option key={c} value={c}>{c}</option>)}
+                {categoriesList.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
             </div>
             <div className="space-y-2">
