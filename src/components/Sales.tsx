@@ -35,6 +35,7 @@ import Fuse from 'fuse.js';
 import { unitLabel, parseQty } from '../utils/units';
 import { t } from '../utils/i18n';
 import { isOn } from '../utils/features';
+import { allowBatchToday, batchAllowedToday } from '../utils/batchAsk';
 import { findMissingProduction, openingForDay, leftoverFor, prevDayKey } from '../utils/cashflow';
 import { todayLocalKey } from '../utils/dates';
 import { expiryStatus } from '../utils/dates';
@@ -1463,23 +1464,26 @@ export default function Sales({
         opening,
         salesHistory,
       );
-      if (missing.length > 0) {
-        const names = missing.map(m => `${m.productName} ×${m.qtySold}`).join(', ');
+      const allowed = batchAllowedToday(dayKey);
+      const unasked = missing.filter(m => !allowed.has(m.productId));
+      if (unasked.length > 0) {
+        const names = unasked.map(m => `${m.productName} ×${m.qtySold}`).join(', ');
         const ok = await confirmDialog({
           title: 'Sell beyond batch',
-          message: `Not covered by today's batch or automatic leftover: ${names}.\n\nLeftover carries automatically unless logged expired — so this is more than the tray holds, or an unlogged batch.\n\nSell anyway = flagged for the boss • Cancel = go log production first.`,
+          message: `Not covered by today's batch or automatic leftover: ${names}.\n\nLeftover carries automatically unless logged expired — so this is more than the tray holds, or an unlogged batch.\n\nSell anyway = flagged for the boss, and not asked again today • Cancel = go log production first.`,
           confirmLabel: 'Sell anyway',
         });
         if (!ok) {
           triggerToast('Sale paused — log Morning Production first', 'info');
           return false;
         }
+        allowBatchToday(dayKey, unasked.map(m => m.productId));
         try {
           pushNotice(
             'no-production',
             `Sold beyond batch + leftover: ${names}`,
             `Seller ${staffName || 'unknown'} sold ${names} beyond today's batch and automatic leftover. Confirm the batch or check the tray.`,
-            `noprod:${todayLocalKey()}:${missing.map(m => m.productId).join(',').slice(0, 80)}`,
+            `noprod:${todayLocalKey()}:${unasked.map(m => m.productId).join(',').slice(0, 80)}`,
             { action: { label: 'Log batch', tab: 'sales' } },
           );
         } catch {}

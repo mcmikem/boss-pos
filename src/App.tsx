@@ -4430,7 +4430,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                     { name: 'Sell', desc: 'Add items to cart, complete the sale. This is where you spend most of your day.' },
                     { name: 'Stock', desc: 'What you have on the shelf. Add products, check quantities, set prices.' },
                     { name: 'Spend', desc: 'Money the shop spent — rent, supplies, wages. Log it so profit is honest.' },
-                    { name: 'Money (Reports)', desc: 'What you sold and earned today. See your best sellers.' },
+                    { name: 'Sales', desc: 'What you sold and earned today. See your best sellers.' },
                     { name: 'Close day', desc: 'Count the money, check the tray, plan tomorrow. Do this at end of day.' },
                   ].map(s => (
                     <div key={s.name} className="flex gap-3 p-3 rounded-xl bg-[#0A0A0A] border border-white/5">
@@ -4444,11 +4444,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 <p className="text-xs font-black text-gold-brand uppercase tracking-wider">Quick tips</p>
                 <ul className="space-y-1.5 text-[11px] text-zinc-400 font-bold leading-snug list-disc pl-4">
                   <li>Tap a product to add it to the cart. Tap again to add more.</li>
-                  <li>The gold "Complete Sale" button finishes the sale.</li>
-                  <li>"Park" saves a half-built sale under a name for later.</li>
+                  <li>The big gold button finishes the sale.</li>
+                  <li>"Save bill" keeps a half-built sale under a name for later.</li>
                   <li>Red numbers mean low stock — restock in the Stock tab.</li>
                   <li>Everything works offline. Sales sync when you're back online.</li>
-                  <li>Tap the "?" on any screen for help with that screen.</li>
+                  <li>To switch seller, search or open Settings on a phone, tap your initials at the top.</li>
                 </ul>
               </div>
               <div className="space-y-2">

@@ -1449,7 +1449,14 @@ export default function CategoryRegister({
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
-      <button onClick={() => setShowDetails(false)} className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">← Simple close</button>
+      <div className="flex flex-wrap gap-2">
+        <button onClick={() => setShowDetails(false)} className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">← Simple close</button>
+        {onBack && (
+          <button onClick={onBack} aria-label="Back to reports" className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer flex items-center gap-1.5">
+            <ArrowRightLeft className="w-4 h-4" aria-hidden="true" /> Reports
+          </button>
+        )}
+      </div>
       {/* Header */}
       <div className="flex items-center gap-3">
         <div className="w-11 h-11 rounded-xl bg-amber-950/40 border border-amber-800/40 flex items-center justify-center">
@@ -1463,53 +1470,39 @@ export default function CategoryRegister({
         </div>
       </div>
       <BeginnerTip tipKey="close-day" text="Close day = count the drawer, decide where tonight's money goes, then finish. Do it every evening." />
-      <div className="flex items-center gap-2">
-        {onBack && (
-          <button onClick={onBack} aria-label="Back to reports"
-            className="h-10 px-4 bg-[#141414] border border-white/10 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer touch-target">
-            <ArrowRightLeft className="w-4 h-4" /> {t(lang, 'back')}
-          </button>
-        )}
-        <p className="text-[10px] font-bold text-zinc-600 uppercase tracking-widest">Business areas</p>
-      </div>
-
-      {/* Category chips: departments with takings first. Quiet departments are
-          hidden behind a count so the row stays scannable. */}
+      {/* One row to pick the part of the business: busy ones first, quiet ones
+          behind a count. */}
       {(() => {
         const ordered = [...segments].sort((a, b) => (todayCollectedByCategory[b] || 0) - (todayCollectedByCategory[a] || 0));
         const active = ordered.filter(cat => (todayCollectedByCategory[cat] || 0) > 0);
         const idle = ordered.filter(cat => (todayCollectedByCategory[cat] || 0) <= 0);
-        const chip = (cat: string) => {
-          const sold = todayCollectedByCategory[cat] || 0;
-          return (
-            <button key={cat} onClick={() => setSelected(cat)}
-              className={`py-2 px-4 rounded-xl text-xs font-black uppercase tracking-wider border transition-all cursor-pointer active:scale-95 whitespace-nowrap min-h-[44px] ${
-                selected === cat
-                  ? 'bg-gold-brand border-gold-brand text-black'
-                  : 'bg-[#141414]/60 border-white/5 text-zinc-400 hover:text-zinc-200'
-              }`}>
-              {cat}{sold > 0 && <span className="opacity-60"> • {compactUGX(sold)}</span>}
-            </button>
-          );
-        };
+        const shown = active.length === 0 ? ordered : showIdleAreas ? [...active, ...idle] : ordered.filter(cat => active.includes(cat) || cat === selected);
+        const hidden = ordered.length - shown.length;
         return (
-          <>
-            <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
-              {(active.length > 0 ? active : ordered).map(chip)}
+          <div>
+            <p className="text-[11px] font-black text-zinc-400 uppercase tracking-widest mb-2">Part of the business</p>
+            <div className="flex flex-wrap gap-2">
+              {shown.map(cat => {
+                const sold = todayCollectedByCategory[cat] || 0;
+                return (
+                  <button key={cat} onClick={() => setSelected(cat)} aria-pressed={selected === cat}
+                    className={`h-11 px-4 rounded-2xl text-xs font-black uppercase tracking-wider border transition-all cursor-pointer active:scale-95 whitespace-nowrap ${
+                      selected === cat
+                        ? 'bg-gold-brand border-gold-brand text-black'
+                        : 'bg-[#141414] border-white/5 text-zinc-400 hover:text-zinc-200'
+                    }`}>
+                    {cat}{sold > 0 && <span className="opacity-60"> • {compactUGX(sold)}</span>}
+                  </button>
+                );
+              })}
+              {hidden > 0 && (
+                <button onClick={() => setShowIdleAreas(true)}
+                  className="h-11 px-4 rounded-2xl text-xs font-black uppercase tracking-wider border border-dashed border-white/10 text-zinc-500 hover:text-zinc-300 cursor-pointer whitespace-nowrap">
+                  + {hidden} quiet today
+                </button>
+              )}
             </div>
-            {idle.length > 0 && (
-              <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
-                {showIdleAreas
-                  ? idle.map(chip)
-                  : [(
-                    <button key="show-idle" onClick={() => setShowIdleAreas(true)}
-                      className="py-2 px-4 rounded-xl text-xs font-black uppercase tracking-wider border border-dashed border-white/10 text-zinc-500 hover:text-zinc-300 transition-all cursor-pointer whitespace-nowrap min-h-[44px]">
-                      + {idle.length} quiet today
-                    </button>
-                  )]}
-              </div>
-            )}
-          </>
+          </div>
         );
       })()}
       {!isDailyMake && workflowHint && (

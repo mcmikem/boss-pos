@@ -41,10 +41,10 @@ const field = 'w-full h-12 rounded-xl bg-[#0A0A0A] border border-white/10 px-3 t
 const primary = 'w-full h-12 rounded-xl bg-gold-brand text-black text-sm font-black uppercase tracking-wider disabled:opacity-50';
 const quiet = 'w-full h-11 text-xs font-bold text-zinc-400 underline underline-offset-4';
 
-function Page({ title, children }: { title: string; children: ReactNode }) {
+function Page({ title, wide, children }: { title: string; wide?: boolean; children: ReactNode }) {
   return (
     <main className="fixed inset-0 z-[200] overflow-y-auto bg-[#0A0A0A] px-4 py-8">
-      <div className="mx-auto w-full max-w-sm space-y-3">
+      <div className={`mx-auto w-full max-w-sm space-y-3 ${wide ? 'md:max-w-xl' : ''}`}>
         <p className="text-gold-brand text-xs font-black uppercase tracking-[0.3em] text-center">Boss POS</p>
         <img src="/icon.svg" alt="BOSS POS" className="w-16 h-16 mx-auto" />
         <h1 className="text-xl font-black text-white text-center">{title}</h1>
@@ -96,16 +96,16 @@ function SignIn({ month }: { month?: number }) {
 
   if (signingUp && !form.business) {
     return (
-      <Page title={say('What is your business?', 'Okola mulimu ki?')}>
+      <Page wide title={say('What is your business?', 'Okola mulimu ki?')}>
         {toggle}
         <p className="text-sm text-zinc-400 text-center">
           {say('Free for 7 days', 'Bwereere ennaku 7')}
           {month ? say(`, then ${ugx(month)} a month`, `, oluvannyuma ${ugx(month)} buli mwezi`) : ''}
         </p>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           {BUSINESSES.map(([value, icon, en, luganda]) => (
             <button key={value} onClick={() => set('business')(value)}
-              className="h-24 last:col-span-2 rounded-2xl border border-white/10 bg-[#111] flex flex-col items-center justify-center gap-1 active:border-gold-brand">
+              className="h-24 last:col-span-2 md:last:col-span-1 rounded-2xl border border-white/10 bg-[#111] flex flex-col items-center justify-center gap-1 active:border-gold-brand">
               <span aria-hidden="true" className="text-3xl">{icon}</span>
               <span className="text-sm font-bold text-white text-center">{say(en, luganda)}</span>
             </button>
