@@ -2282,7 +2282,7 @@ export default function Sales({
               <span className="text-sm uppercase tracking-wider font-black">{t(lang, 'all')}</span>
               <span className={`text-[11px] font-black tabular-nums ${selectedCategory === 'All' ? 'text-black/70' : 'text-zinc-500'}`}>{categoryCounts.total}</span>
             </button>
-              {sortedCategories.filter((cat) => liveDepartments.includes(cat)).map(cat => {
+              {[...sortedCategories, ...liveDepartments.filter((c) => !sortedCategories.includes(c))].filter((cat) => liveDepartments.includes(cat)).map(cat => {
                 const isActive = selectedCategory === cat;
                 const catInfo = CATEGORY_VISUALS[cat] || DEFAULT_CATEGORY_VISUAL;
                 const CatIcon = catInfo.icon;

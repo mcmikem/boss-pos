@@ -557,7 +557,9 @@ export default function Inventory({
     triggerToast(`Added "${newProd.name}"`, 'success');
   };
 
-  const categoriesList = categories;
+  // Stocked categories the configured list does not name (starter "Services")
+  // must be choosable too, or nothing can be added beside them.
+  const categoriesList = [...new Set([...categories, ...products.map((p) => p.category).filter(Boolean) as string[]])];
 
   const sanitizeRecipe = (recipe: Recipe | null): Recipe | undefined => {
     if (!recipe) return undefined;

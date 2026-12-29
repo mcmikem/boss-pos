@@ -125,6 +125,12 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
               {spent > 0 && ` − spending ${formatCurrency(spent)}`}
               {movedEarlier > 0 && ` − already moved ${formatCurrency(movedEarlier)}`}
             </p>
+            {/* "You should have 0" hid a sum that had gone below zero. */}
+            {startOfDay + cashSales + debtsPaid - spent - movedEarlier < 0 && (
+              <p role="alert" className="text-sm font-bold text-amber-300 mb-2">
+                {formatCurrency(spent + movedEarlier - startOfDay - cashSales - debtsPaid)} more went out than the drawer had. Was some of it paid from somewhere else? Check Spend.
+              </p>
+            )}
           </>
         )}
         <input id="close-counted" className={money} inputMode="numeric" placeholder="0" value={counted} onChange={(e) => setCounted(digits(e.target.value))} />

@@ -62,13 +62,16 @@ interface MoneyFigureProps {
 // The one number a screen exists to answer. 28–32px, always tabular.
 export function MoneyHero({ label, value, sub, tone = 'white', title }: MoneyFigureProps) {
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 w-full" style={{ containerType: 'inline-size' }}>
       <p className="text-[11px] font-black text-zinc-400 uppercase tracking-widest">{label}</p>
       {/* Never truncate the money. It steps down a size, and whatever would
           have been cut off is repeated in full underneath. A tooltip is not
           reachable with a thumb, and this is the figure a seller reads first. */}
       <p
-        className={`${String(value).length > 13 ? 'text-[15px] sm:text-[24px]' : String(value).length > 10 ? 'text-[19px] sm:text-[28px]' : 'text-[28px] sm:text-[32px]'} leading-tight font-black font-display tabular-nums break-words ${TONE_TEXT[tone]}`}
+        className={`${String(value).length > 13 ? 'text-[15px] sm:text-[24px]' : String(value).length > 10 ? 'text-[19px] sm:text-[28px]' : 'text-[28px] sm:text-[32px]'} leading-tight font-black font-display tabular-nums whitespace-nowrap ${TONE_TEXT[tone]}`}
+        // Size to the card so a figure never splits across two lines. Phones
+        // too old for cqi ignore this and keep the stepped sizes above.
+        style={{ fontSize: `min(2rem, ${(100 / (Math.max(1, String(value).length) * 0.7)).toFixed(1)}cqi)` }}
         title={title}
       >
         {value}
