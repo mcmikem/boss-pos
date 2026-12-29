@@ -585,6 +585,8 @@ export interface StoreSettings {
   hasPin?: boolean;
   showTailoring?: boolean;
   showDesign?: boolean;
+  /** Owner's menu layout for every device; unset = decided by how busy the shop is. */
+  menuMode?: 'simple' | 'full';
   showBookings?: boolean;
   showRepairs?: boolean;
   momoFeePct?: number; // MTN/Airtel cut auto-booked as expense per MoMo sale

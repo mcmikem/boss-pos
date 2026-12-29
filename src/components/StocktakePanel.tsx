@@ -5,7 +5,7 @@ import { useMemo, useState } from 'react';
 import { logAdjustment } from '../utils/adjustLog';
 import { ClipboardCheck, Search, Check, ArrowRightLeft } from 'lucide-react';
 import type { Product } from '../types';
-import { diffStocktake, shrinkageValue, surplusValue } from '../utils/stocktake';
+import { diffStocktake, shrinkageValue, surplusValue, addsUnmadeFood, isKitchenMade } from '../utils/stocktake';
 
 interface StocktakePanelProps {
   products: Product[];
@@ -39,7 +39,10 @@ export default function StocktakePanel({ products, onUpdateProduct, formatCurren
     for (const id of countedIds) m[id] = parseFloat(counts[id]);
     return m;
   }, [counts, countedIds]);
-  const diffs = useMemo(() => diffStocktake(products, numeric), [products, numeric]);
+  const diffs = useMemo(
+    () => diffStocktake(products, numeric).filter(d => !addsUnmadeFood(d.product, d.counted)),
+    [products, numeric],
+  );
   const shrink = shrinkageValue(diffs);
   const surplus = surplusValue(diffs);
 
@@ -119,11 +122,17 @@ export default function StocktakePanel({ products, onUpdateProduct, formatCurren
           const raw = counts[p.id] ?? '';
           const num = raw === '' ? null : parseFloat(raw);
           const differs = num !== null && Number.isFinite(num) && Math.abs(num - (p.stockQty || 0)) > 1e-9;
+          const blocked = num !== null && addsUnmadeFood(p, num);
           return (
             <div key={p.id} className={`boss-card p-3 flex items-center gap-3 ${differs ? 'border-amber-500/50' : ''}`}>
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-bold text-white truncate">{p.name}</p>
                 <p className="text-[10px] text-zinc-500 font-bold uppercase">System: {p.stockQty}{differs && num !== null ? ` → ${num} (${num - (p.stockQty || 0) > 0 ? '+' : ''}${Math.round((num - (p.stockQty || 0)) * 1000) / 1000})` : ''}</p>
+                {blocked && (
+                  <p role="alert" className="text-[11px] font-bold text-amber-300 leading-snug">
+                    Not saved. To add more, log the batch in Sell → Morning Production.
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button onClick={() => setCount(p.id, String(Math.max(0, Math.floor((num ?? p.stockQty + 1) - 1))))}
@@ -133,7 +142,8 @@ export default function StocktakePanel({ products, onUpdateProduct, formatCurren
                   aria-label={`Counted stock for ${p.name}`}
                   className="w-20 bg-[#0A0A0A] border border-white/10 rounded-xl h-11 text-center text-sm font-black text-gold-brand outline-none focus:border-gold-brand tabular-nums" />
                 <button onClick={() => setCount(p.id, String(Math.floor(num ?? p.stockQty) + 1))}
-                  className="touch-target rounded-xl bg-zinc-800 text-white text-lg font-bold cursor-pointer" aria-label={`Count one more ${p.name}`}>+</button>
+                  disabled={isKitchenMade(p) && (num ?? p.stockQty) >= p.stockQty}
+                  className="touch-target rounded-xl bg-zinc-800 text-white text-lg font-bold cursor-pointer disabled:opacity-30" aria-label={`Count one more ${p.name}`}>+</button>
               </div>
             </div>
           );

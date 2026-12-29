@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diffStocktake, shrinkageValue, surplusValue } from './stocktake';
+import { diffStocktake, shrinkageValue, surplusValue, addsUnmadeFood } from './stocktake';
 import type { Product } from '../types';
 
 const prod = (over: Partial<Product> = {}): Product => ({
@@ -34,5 +34,16 @@ describe('shrinkageValue / surplusValue', () => {
     );
     expect(shrinkageValue(diffs)).toBe(8000);
     expect(surplusValue(diffs)).toBe(1500);
+  });
+});
+
+describe('kitchen food in a stock count', () => {
+  const chapati = { category: 'Eatery', stockQty: 10 };
+  it('cannot be counted up, only down', () => {
+    expect(addsUnmadeFood(chapati, 20)).toBe(true);
+    expect(addsUnmadeFood(chapati, 7)).toBe(false);
+  });
+  it('leaves bought stock alone', () => {
+    expect(addsUnmadeFood({ category: 'Drinks', stockQty: 10 }, 20)).toBe(false);
   });
 });

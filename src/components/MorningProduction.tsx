@@ -58,6 +58,8 @@ type DraftIngredient = RecipeIngredient & { boughtQty: number; boughtTouched?: b
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
+const sameName = (a: string, b: string) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase();
+
 export default function MorningProduction({
   products, productionRegisters, sales = [], wastageLogs = [], onAddProduction, onDeleteProduction,
   onAddExpense, onUpdateProduct, formatCurrency, triggerToast, hideProfit,
@@ -303,11 +305,14 @@ export default function MorningProduction({
   };
 
   const submitBatch = async () => {
-    const item = prodItem === '__custom' ? prodCustomItem.trim() : prodItem;
+    const typed = prodItem === '__custom' ? prodCustomItem.trim() : prodItem;
+    // A typed name that is really a listed item must add to that item's count,
+    // whatever the capitals or spaces.
+    const prod = eateryProducts.find(p => sameName(p.name, typed)) || null;
+    const item = prod?.name || typed;
     if (!item) { triggerToast('Select the item', 'error'); return; }
     const qty = parseInt(prodQty, 10) || 0;
     if (qty <= 0) { triggerToast('Enter the number made', 'error'); return; }
-    const prod = eateryProducts.find(p => p.name === item) || null;
     // Recipe batches cost what was actually bought; custom items without a
     // recipe keep the typed cost. Zero spend means made from stock on hand —
     // a real batch, just no money out today.

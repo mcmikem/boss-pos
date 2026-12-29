@@ -1,4 +1,5 @@
 import { useState, useEffect, Suspense, useRef, useMemo, useCallback } from 'react';
+import { menuModeFor } from './utils/menuMode';
 import { lazyRetry } from './utils/lazyRetry';
 import FirstSaleTour from './components/FirstSaleTour';
 import CloseSettings from './components/CloseSettings';
@@ -183,7 +184,7 @@ function removeDeletedExpense(id: string): void {
 const SETTINGS_SYNC_KEYS = new Set([
   'shopName','themeId','vibe','defaultPaymentMethod','dailyGoalNum','dailyGoalRevenue','loyaltyEveryN','loyaltyPct','discountPinAbove','commissionPct','receiptFooter','shopType','language','usdRate','momoFeePct','ownerPhone','communityGroupUrl',
   'categories','expenseCategories','showTailoring','showDesign','showBookings','showRepairs','sheetsUrl','eodCapital','branches','lockMinutes','features','ownerName','closeReminderLeadMin','closeReminderSound','closeSummaryAuto',
-  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName','shopPhone','shopLocation','shopTin','momoMtnCode','momoAirtelCode','trades','closeOptions','receiptLogoUrl','cashierHandover',
+  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName','shopPhone','shopLocation','shopTin','momoMtnCode','momoAirtelCode','trades','closeOptions','receiptLogoUrl','cashierHandover','menuMode',
 ]);
 function serializeSettings(s: StoreSettings): string {
   const filtered: Record<string, unknown> = {};
@@ -508,8 +509,8 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   }, [activeTab]);
   const [showSuppliers, setShowSuppliers] = useState(false);
   const [showMore, setShowMore] = useState(false);
-  // Simple → Full graduation (#25): beginners get Sell / Money / More until
-  // they've made 20 sales. Choice persists; graduating never nags again.
+  // Sell / Money / More for a new shop, all five tabs once it is busy. The
+  // owner can fix either one for every device (utils/menuMode).
   const [navMode, setNavMode] = useState<'simple' | 'full'>(() => {
     try {
       const stored = localStorage.getItem('boss_pos_nav_mode');
@@ -517,21 +518,10 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     } catch {}
     return 'simple';
   });
-  const [gradDismissed, setGradDismissed] = useState<boolean>(() => {
-    try { return localStorage.getItem('boss_pos_nav_graduated') === '1'; } catch { return false; }
-  });
   const setNav = (m: 'simple' | 'full') => {
     setNavMode(m);
     try { localStorage.setItem('boss_pos_nav_mode', m); } catch {}
-    if (m === 'full') {
-      try { localStorage.setItem('boss_pos_nav_graduated', '1'); } catch {}
-      setGradDismissed(true);
-    }
     setShowMore(false);
-  };
-  const staySimple = () => {
-    try { localStorage.setItem('boss_pos_nav_graduated', '1'); } catch {}
-    setGradDismissed(true);
   };
   // Consistent back (#24): Escape closes the More sheet like ✕ / backdrop.
   useEffect(() => {
@@ -680,8 +670,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   // Simple → Full derivation must sit AFTER sales state (TDZ otherwise).
-  const isSimpleNav = navMode === 'simple';
-  const showGraduation = isSimpleNav && !gradDismissed && sales.length >= 20;
+  const isSimpleNav = menuModeFor(settings.menuMode, sales.length, navMode) === 'simple';
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierPrices, setSupplierPrices] = useState<SupplierPrice[]>([]);
@@ -4159,8 +4148,8 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           form footer can ever hide behind it. Page content has no z-index,
           so the nav still floats above scrolling content.
           Simple mode (#25): beginners get Sell / Money / More. Stock,
-          Spending, Sales and Close day live under Money/More until the
-          20-sale graduation prompt. */}
+          Spending, Sales and Close day live under Money/More until the shop
+          has made 20 sales. */}
       {isSimpleNav ? (
       <nav id="bottom-nav" aria-label="Simple menu" className="fixed bottom-0 inset-x-0 w-full z-40 flex justify-around items-center h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-[#141414] border-t border-white/5 shadow-[0_-4px_20px_rgba(0,0,0,0.5)]">
         <button onClick={() => { setActiveTab('sales'); setShowMore(false); }} aria-label={t(settings.language, 'sell')} className={`flex flex-col items-center justify-center flex-1 min-w-0 h-full py-1 select-none transition-all active:scale-95 ${activeTab === 'sales' ? 'text-gold-brand font-black' : 'text-zinc-500 hover:text-zinc-300'}`} aria-current={activeTab === "sales" ? "page" : undefined} id="sales-nav-btn">
@@ -4225,32 +4214,6 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       </nav>
       )}
 
-      {/* Simple → Full graduation prompt (#25): once at 20 sales, never nags. */}
-      {showGraduation && (
-        <div role="status" aria-label="Try the full menu" className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-4 z-40 boss-card p-4 rounded-2xl border border-gold-brand/40 bg-[#141414]/95 shadow-2xl">
-          <div className="flex items-start gap-3">
-            <div className="flex-1 min-w-0">
-              <p className="text-xs font-black text-white uppercase tracking-widest">You've made 20 sales — ready for the full menu?</p>
-              <p className="text-[11px] text-zinc-400 font-bold mt-0.5 leading-snug">Stock, Spending, Sales and Close day get their own tabs.</p>
-              <div className="flex gap-2 mt-2.5">
-                <button onClick={() => setNav('full')}
-                  className="h-10 px-5 bg-gold-brand text-black font-black uppercase tracking-widest text-xs rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer">
-                  Try full menu
-                </button>
-                <button onClick={staySimple}
-                  className="h-10 px-4 border border-zinc-700 text-zinc-400 font-bold uppercase tracking-wider text-xs rounded-xl hover:text-zinc-200 transition-all cursor-pointer">
-                  Stay simple
-                </button>
-              </div>
-            </div>
-            <button onClick={staySimple} aria-label="Dismiss full menu suggestion"
-              className="p-1 text-zinc-500 hover:text-white rounded-lg hover:bg-white/5 cursor-pointer shrink-0">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* More sheet (simple mode): Stock / Spending / Reports / Close day. */}
       {isSimpleNav && showMore && (
         <div className="fixed inset-0 z-[80] flex flex-col" role="dialog" aria-label="More options">
@@ -4303,10 +4266,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 <span><span className="block text-sm font-bold text-white">{t(settings.language, 'settings')}</span>
                 <span className="block text-[11px] text-zinc-500 font-bold">Shop name, PIN, app options</span></span>
               </button>
+              {!settings.menuMode && (
               <button onClick={() => setNav('full')}
                 className="w-full p-4 rounded-2xl border border-gold-brand/30 bg-gold-brand/5 text-gold-brand text-xs font-black uppercase tracking-widest hover:bg-gold-brand/10 active:scale-[0.98] transition-all cursor-pointer min-h-[52px]">
                 Show full menu (5 tabs)
               </button>
+              )}
             </div>
           </div>
         </div>
@@ -5503,11 +5468,13 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   className={`w-full h-10 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer border ${chargeSound ? 'bg-gold-brand/15 border-gold-brand/50 text-gold-brand' : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-gold-brand/40'}`}>
                   {chargeSound ? 'Sale feedback: On' : 'Sale feedback: Off'}
                 </button>
-                <button onClick={() => setNav(isSimpleNav ? 'full' : 'simple')}
-                  title="Simple shows Sell, Money and More. Full shows all five tabs."
+                {isManager && (
+                <button onClick={() => setSettings(prev => ({ ...prev, menuMode: isSimpleNav ? 'full' : 'simple' }))}
+                  title="Applies to every phone and computer in this shop. Simple shows Sell, Money and More. Full shows all five tabs."
                   className="w-full h-10 bg-zinc-900 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider hover:border-gold-brand/40 transition-all cursor-pointer">
-                  {isSimpleNav ? 'Menu: Simple (Sell · Money · More)' : 'Menu: Full (5 tabs)'}
+                  {isSimpleNav ? 'Menu on all devices: Simple' : 'Menu on all devices: Full (5 tabs)'}
                 </button>
+                )}
                 <button onClick={replayTour}
                   title="Walk through the first sale again"
                   className="w-full h-10 bg-zinc-900 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider hover:border-gold-brand/40 transition-all cursor-pointer">

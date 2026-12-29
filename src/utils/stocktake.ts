@@ -33,3 +33,13 @@ export function surplusValue(diffs: StocktakeDiff[]): number {
     .filter(d => d.diff > 0)
     .reduce((s, d) => s + d.diff * (d.product.cost || 0), 0));
 }
+
+/** Food the kitchen makes. Only Morning Production may add to its count. */
+export function isKitchenMade(p: { category?: string; isService?: boolean; recipe?: unknown }): boolean {
+  return !p.isService && (p.category === 'Eatery' || (p.category === 'Drinks' && !!p.recipe));
+}
+
+/** A count that would put more kitchen food on the books than was ever logged. */
+export function addsUnmadeFood(p: { category?: string; isService?: boolean; recipe?: unknown; stockQty?: number }, counted: number): boolean {
+  return isKitchenMade(p) && counted > (p.stockQty || 0) + 1e-9;
+}

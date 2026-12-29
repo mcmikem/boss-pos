@@ -1470,11 +1470,20 @@ export default function Sales({
         const names = unasked.map(m => `${m.productName} ×${m.qtySold}`).join(', ');
         const ok = await confirmDialog({
           title: 'Sell beyond batch',
-          message: `Not covered by today's batch or automatic leftover: ${names}.\n\nLeftover carries automatically unless logged expired — so this is more than the tray holds, or an unlogged batch.\n\nSell anyway = flagged for the boss, and not asked again today • Cancel = go log production first.`,
+          message: `Not covered by today's batch or automatic leftover: ${names}.\n\nLeftover carries automatically unless logged expired — so this is more than the tray holds, or an unlogged batch.\n\nSell anyway = flagged for the boss, and not asked again today • Log batch = add what was made first.`,
           confirmLabel: 'Sell anyway',
+          cancelLabel: onAddProduction ? 'Log batch' : 'Cancel',
         });
         if (!ok) {
-          triggerToast('Sale paused — log Morning Production first', 'info');
+          // Take them to the batch screen; the cart is kept for afterwards.
+          if (onAddProduction) {
+            setIsMobileCartOpen(false);
+            setIsQuickSale?.(false);
+            setSelectedCategory('Eatery');
+            setShowEateryHome(false);
+            setShowProduction(true);
+          }
+          triggerToast('Sale paused — log the batch, then sell', 'info');
           return false;
         }
         allowBatchToday(dayKey, unasked.map(m => m.productId));
