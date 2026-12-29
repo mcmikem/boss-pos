@@ -9,7 +9,7 @@ import { defaultEfrisConfig, sanitizeEfrisConfig, buildInvoicePayload, simulateS
 import { creditLimitDecision, normalizeCreditKey, summarizeCreditBalances } from './creditLimits.js';
 import { normalizeReportRange } from './reportRange.js';
 import { signupEnabled, currentShop, runInShop, shopAwareSql, shopDatabaseName, shopDatabaseUrl, accountPhone, accessUntil, extendedUntil, allowedWhenLapsed, SHOP_ID, TRIAL_DAYS, PRICE, FOUNDING_SHOPS, BUSINESS_TRADES, BUSINESS_AREAS, STARTER_ITEMS } from './shops.js';
-import { TILL_ROLE, managerAllowed, MANAGER_REQUIRED_CODE, selfUndoAllowed } from './authz.js';
+import { TILL_ROLE, managerAllowed, MANAGER_REQUIRED_CODE, selfUndoAllowed, pinFailure, lockMessage, ownEntryToday } from './authz.js';
 import { aggregateSaleLines, saleTotals, validatePayment, validateProductIdentity, discountRequiresManager, actorContext, structuredMetadata, buildAgingReport, normalizeBarcode, normalizeImei, roundMoney, inspectSaleIntegrity } from './businessRules.js';
 import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, validateCloseSession, validateHandover, validateExpense, validateCreditCollection, validateProductionPlan, validateSaleChangeRequest, planLineCost, parseProductRecipe, quantity, businessDate, recipeCostOnlyUpdate, isTillOwnedSettingsPayload, nearMissCategory } from './operationsRules.js';
 import { calculateCloseTotals, normalizeExpenseCategories, categoryRenameViolation, normalizePaymentMethod, validateSettlementTransition, validateExpenseTransition, validateReference, scopeValues } from './operationsBusiness.js';
@@ -1858,6 +1858,20 @@ function attemptKey(ip) {
   return 'ip:' + sha256Hex(ip).slice(0, 24);
 }
 
+async function recordPinFailure(key, now) {
+  const rows = await sql`SELECT failures, lastfailedat FROM auth_attempts WHERE id=${key}`;
+  const next = pinFailure({ failures: Number(rows[0]?.failures || 0), lastFailedAt: parseInt(rows[0]?.lastfailedat || '0', 10), now, every: LOCKOUT_FAILURES });
+  const until = next.lockedUntil ? String(next.lockedUntil) : '';
+  await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, ${next.failures}, ${String(now)}, ${until}) ON CONFLICT (id) DO UPDATE SET failures=${next.failures}, lastfailedat=${String(now)}, lockeduntil=${until}`;
+}
+
+// A right PIN clears this connection's count at every PIN door: the lock screen
+// tries the staff PIN first and the shop PIN second, so one typo counts twice.
+async function clearPinFailures(req) {
+  const ip = attemptKey(clientIp(req));
+  await sql`DELETE FROM auth_attempts WHERE id=${ip} OR id=${'staff:' + ip}`;
+}
+
 // Verify a PIN and mint a token. Open (no PIN required on the server yet).
 app.post('/api/auth/verify', asHandler(async (req, res) => {
   const key = attemptKey(clientIp(req));
@@ -1866,7 +1880,7 @@ app.post('/api/auth/verify', asHandler(async (req, res) => {
   const lockedUntil = attempts.length ? parseInt(attempts[0].lockeduntil || '0', 10) : 0;
   if (lockedUntil > now) {
     return res.status(429).json({
-      error: 'Too many attempts. Try again later.',
+      error: lockMessage(lockedUntil - now),
       code: 'RATE_LIMITED',
       retryAfterMs: lockedUntil - now,
     });
@@ -1886,22 +1900,13 @@ app.post('/api/auth/verify', asHandler(async (req, res) => {
     const token = await signToken();
     return res.json({ ok: true, token, hasPin: false, openTill: true });
   }
-  if (!(await verifyStoredPin(stored, String(pin || '')))) {
-    if (attempts.length === 0) {
-      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '') ON CONFLICT (id) DO UPDATE SET failures=auth_attempts.failures+1, lastfailedat=${String(now)}`;
-    } else {
-      const failures = (attempts[0].failures || 0) + 1;
-      if (failures >= LOCKOUT_FAILURES) {
-        await sql`UPDATE auth_attempts SET failures=0, lastfailedat=${String(now)}, lockeduntil=${String(now + LOCKOUT_MS)} WHERE id=${key}`;
-      } else {
-        await sql`UPDATE auth_attempts SET failures=${failures}, lastfailedat=${String(now)} WHERE id=${key}`;
-      }
-    }
+  // The app asks with no PIN while starting up. That is not a guess.
+  if (!String(pin || '')) return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
+  if (!(await verifyStoredPin(stored, String(pin)))) {
+    await recordPinFailure(key, now);
     return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
   }
-  if (attempts.length > 0) {
-    await sql`DELETE FROM auth_attempts WHERE id=${key}`;
-  }
+  await clearPinFailures(req);
   // Suspended shops cannot unlock (fail-open: any lookup error lets the till
   // through rather than locking a paying shop out on a DB hiccup).
   try {
@@ -1958,21 +1963,10 @@ app.post('/api/staff/unlock', asHandler(async (req, res) => {
   const attempts = await sql`SELECT failures, lockeduntil FROM auth_attempts WHERE id=${key}`;
   const lockedUntil = attempts.length ? parseInt(attempts[0].lockeduntil || '0', 10) : 0;
   if (lockedUntil > now) {
-    return res.status(429).json({ error: 'Too many attempts. Wait a moment and try again.', code: 'RATE_LIMITED' });
+    return res.status(429).json({ error: lockMessage(lockedUntil - now), code: 'RATE_LIMITED' });
   }
   const pin = String((req.body || {}).pin ?? '');
-  const fail = async () => {
-    if (!attempts.length) {
-      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '') ON CONFLICT (id) DO UPDATE SET failures=auth_attempts.failures+1, lastfailedat=${String(now)}`;
-    } else {
-      const n = (attempts[0].failures || 0) + 1;
-      if (n >= LOCKOUT_FAILURES) {
-        await sql`UPDATE auth_attempts SET failures=0, lastfailedat=${String(now)}, lockeduntil=${String(now + LOCKOUT_MS)} WHERE id=${key}`;
-      } else {
-        await sql`UPDATE auth_attempts SET failures=${n}, lastfailedat=${String(now)} WHERE id=${key}`;
-      }
-    }
-  };
+  const fail = () => recordPinFailure(key, now);
   if (!/^\d{4}$/.test(pin)) {
     await fail();
     return res.status(401).json({ error: 'PIN must be 4 digits', code: 'WRONG_PIN' });
@@ -1985,7 +1979,7 @@ app.post('/api/staff/unlock', asHandler(async (req, res) => {
     await audit('staff.failed', 'Failed till unlock (no staff PIN matched)');
     return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
   }
-  if (attempts.length > 0) await sql`DELETE FROM auth_attempts WHERE id=${key}`;
+  await clearPinFailures(req);
   if (matches.length > 1) {
     // Same PIN on two accounts: ask who, do not hand out a token yet.
     return res.json({ ambiguous: true, staff: matches.map((row) => ({ id: row.id, name: row.name, role: row.role })) });
@@ -2575,6 +2569,21 @@ app.get('/api/sales', asHandler(async (req, res) => {
   res.json(rows.map((row) => withCreditBalance(mapSale(row), balances)));
 }));
 
+function belowShelfPrice(items, productMap) {
+  const out = [];
+  for (const item of items) {
+    const product = productMap.get(item.productId);
+    if (!product) continue;
+    let shelf = Number(product.price || 0);
+    if (item.variantId) {
+      const variant = (parseJson(product.variants, []) || []).find((v) => v && v.id === item.variantId);
+      if (variant) shelf = Number(variant.price || 0);
+    }
+    if (shelf > 0 && item.unitPrice < shelf - 0.5) out.push({ name: item.productName, sold: item.unitPrice, shelf });
+  }
+  return out;
+}
+
 app.post('/api/sales', asHandler(async (req, res) => {
   const s = req.body && typeof req.body === 'object' ? req.body : {};
   const saleId = String(s.id || `s-${randomUUID()}`).slice(0, 160);
@@ -2602,7 +2611,7 @@ app.post('/api/sales', asHandler(async (req, res) => {
   const lineDiscount = roundMoney(items.reduce((sum, item) => sum + Number(item.lineDiscount || 0), 0));
   if (discountRequiresManager(totals.discount + lineDiscount, threshold) && !managerApproved) return res.status(403).json({ error: 'Manager approval is required for this discount', code: MANAGER_REQUIRED_CODE, threshold, discount: roundMoney(totals.discount + lineDiscount) });
   const productIds = [...new Set(items.map((item) => item.productId))];
-  const productRows = await sql.query(`SELECT id,name,deleted,isservice FROM products WHERE id IN (${productIds.map((_, i) => `$${i + 1}`).join(',')})`, productIds);
+  const productRows = await sql.query(`SELECT id,name,deleted,isservice,price,variants FROM products WHERE id IN (${productIds.map((_, i) => `$${i + 1}`).join(',')})`, productIds);
   const productMap = new Map(productRows.map((row) => [row.id, row]));
   // A line for a product the server has NEVER seen is a custom item made at the
   // till (its library save can be queued, blocked or offline). Register it as a
@@ -2741,6 +2750,8 @@ app.post('/api/sales', asHandler(async (req, res) => {
       for (const row of result.stock || []) await logStockMovement(sql, { productId: row.id, productName: row.name, delta: -(row.qty || 0), type: 'sale', qtyAfter: row.stockQty, saleId, note: `Order ${orderNumber}` });
       const savedRows = await sql`SELECT * FROM sales WHERE id=${saleId}`;
       const saved = savedRows[0] ? mapSale(savedRows[0]) : { ...s, id: saleId, orderNumber, items, subtotal: totals.subtotal, total: totals.total, tax: serverTax, paymentMethod: payment.paymentMethod, splitTenders: payment.splitTenders, staffName, branch };
+      const cheap = managerApproved ? [] : belowShelfPrice(items, productMap);
+      if (cheap.length) await audit('sale.below_price', `${actor.name || staffName || 'Seller'}, ${orderNumber}: ${cheap.map((c) => `${c.name} at ${c.sold}, price ${c.shelf}`).join('; ')}`.slice(0, 400), actor, { saleId, branch, lines: cheap }, req.id);
       await audit('sale.create', `${orderNumber} (${payment.paymentMethod})`, actor, { saleId, branch, staffId, discount: totals.discount, lineDiscount, splitTenders: payment.splitTenders || [], stock: result.stock || [] }, req.id);
       pushToSheet('sale', { id: saleId, orderNumber, timestamp: serverNow, items, subtotal: totals.subtotal, tax: serverTax, total: totals.total, paymentMethod: payment.paymentMethod, discount: totals.discount || null, staffName: staffName || null, branch }).catch(() => {});
       maybeAutoBackup().catch(() => {});
@@ -4173,10 +4184,21 @@ app.get('/api/sheets/status', asHandler(async (req, res) => {
 
 // Same reasoning as a loss entry: POST /api/expenses is open to any seller, so
 // a manager-only delete let a cashier log a mis-keyed receipt but not remove it.
+async function mayDeleteEntry(req, res, row, createdAt) {
+  if (await requestIsManager(req)) return true;
+  const actor = await requestActor(req);
+  if (ownEntryToday({ entryActorIds: [row.actor_id, row.staff_id], actorId: actor.id, createdAt })) return true;
+  res.status(403).json({ error: 'Only a manager can delete this. You can delete your own from today.', code: MANAGER_REQUIRED_CODE });
+  return false;
+}
+
 app.delete('/api/expenses/:id', asHandler(async (req, res) => {
   const actor = await requestActor(req);
+  const old = await sql`SELECT * FROM expenses WHERE id=${req.params.id}`;
+  if (!old.length) return res.json({ success: true });
+  if (!(await mayDeleteEntry(req, res, old[0], old[0].timestamp))) return;
   await sql`DELETE FROM expenses WHERE id=${req.params.id}`;
-  await audit('expense.delete', `Deleted ${req.params.id}`, actor, { expenseId: req.params.id });
+  await audit('expense.delete', `Deleted ${old[0].description} (${old[0].amount})`, actor, { expenseId: req.params.id });
   res.json({ success: true });
 }));
 
@@ -5384,6 +5406,7 @@ app.post('/api/production-register', asHandler(async (req, res) => {
 app.delete('/api/production-register/:id', asHandler(async (req, res) => {
   const old = await sql`SELECT * FROM production_register WHERE id=${req.params.id}`;
   if (!old.length) return res.json({ success: true, deleted: 0 });
+  if (!(await mayDeleteEntry(req, res, old[0], old[0].createdat))) return;
   await sql`DELETE FROM production_register WHERE id=${req.params.id}`;
   if (old[0].product_id && Number(old[0].qty || 0) > 0) {
     const upd = await sql`UPDATE products SET stockqty=GREATEST(0, stockqty-${Number(old[0].qty)}), updated_at=${new Date().toISOString()} WHERE id=${old[0].product_id} AND deleted=false RETURNING id,name,stockqty`;
@@ -5463,6 +5486,7 @@ app.post('/api/wastage-log', asHandler(async (req, res) => {
 app.delete('/api/wastage-log/:id', asHandler(async (req, res) => {
   const old = await sql`SELECT * FROM wastage_log WHERE id=${req.params.id}`;
   if (!old.length) return res.json({ success: true, deleted: 0 });
+  if (!(await mayDeleteEntry(req, res, old[0], old[0].createdat))) return;
   await sql`DELETE FROM wastage_log WHERE id=${req.params.id}`;
   if (old[0].product_id && Number(old[0].qty || 0) > 0 && old[0].reason !== 'remaining') {
     const upd = await sql`UPDATE products SET stockqty=stockqty+${Number(old[0].qty)}, updated_at=${new Date().toISOString()} WHERE id=${old[0].product_id} AND deleted=false RETURNING id,name,stockqty`;
@@ -6022,6 +6046,8 @@ app.get('/api/summary', asHandler(async (req, res) => {
     daily = Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([date, revenue]) => ({ date, revenue }));
   }
 
+  // Profit is the owner's. The screens already hide it from sellers.
+  const showProfit = await requestIsManager(req);
   res.json({
     from: from || null,
     to: to || null,
@@ -6031,14 +6057,14 @@ app.get('/api/summary', asHandler(async (req, res) => {
     salesCount: salesRows.length,
     revenue: revenue + designRevenue,
     designRevenue,
-    designProfit,
-    cogs,
-    grossProfit,
+    designProfit: showProfit ? designProfit : null,
+    cogs: showProfit ? cogs : null,
+    grossProfit: showProfit ? grossProfit : null,
     expenseTotal,
     // Counted in expenseTotal, and broken out so nothing is hidden by being
     // "not approved yet".
     pendingExpenseTotal: pendingExpRows.length ? pendingExpRows[0].total : 0,
-    netProfit: grossProfit - expenseTotal,
+    netProfit: showProfit ? grossProfit - expenseTotal : null,
     creditOutstanding: Math.max(0, (creditRows.length ? creditRows[0].total : 0) - (paidRows.length ? paidRows[0].total : 0)) + (bookRows.length ? bookRows[0].total : 0),
     vatTotal,
     lowStockCount: lowRows.length ? lowRows[0].n : 0,
@@ -7629,20 +7655,9 @@ app.post('/api/staff/verify', asHandler(async (req, res) => {
   const attempts = await sql`SELECT failures, lockeduntil FROM auth_attempts WHERE id=${key}`;
   const lockedUntil = attempts.length ? parseInt(attempts[0].lockeduntil || '0', 10) : 0;
   if (lockedUntil > now) {
-    return res.status(429).json({ error: 'Too many attempts. Try again later.', code: 'RATE_LIMITED' });
+    return res.status(429).json({ error: lockMessage(lockedUntil - now), code: 'RATE_LIMITED' });
   }
-  const fail = async () => {
-    if (!attempts.length) {
-      await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, 1, ${String(now)}, '') ON CONFLICT (id) DO UPDATE SET failures=auth_attempts.failures+1, lastfailedat=${String(now)}`;
-    } else {
-      const n = (attempts[0].failures || 0) + 1;
-      if (n >= LOCKOUT_FAILURES) {
-        await sql`UPDATE auth_attempts SET failures=0, lastfailedat=${String(now)}, lockeduntil=${String(now + LOCKOUT_MS)} WHERE id=${key}`;
-      } else {
-        await sql`UPDATE auth_attempts SET failures=${n}, lastfailedat=${String(now)} WHERE id=${key}`;
-      }
-    }
-  };
+  const fail = () => recordPinFailure(key, now);
   const { id, pin } = req.body || {};
   const rows = await sql`SELECT * FROM staff WHERE id=${String(id || '')} AND active=true`;
   if (!rows.length || !(await verifyStoredPin(rows[0].pin_hash, String(pin || '')))) {
@@ -7650,7 +7665,7 @@ app.post('/api/staff/verify', asHandler(async (req, res) => {
     await audit('staff.failed', `Failed staff login (${String(id || '').slice(0, 20)})`);
     return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
   }
-  if (attempts.length > 0) await sql`DELETE FROM auth_attempts WHERE id=${key}`;
+  await clearPinFailures(req);
   await audit('staff.login', `${rows[0].name} (${rows[0].role}) started selling`);
   res.json({ ok: true, ...mapStaff(rows[0]), token: await signToken(rows[0].role, rows[0].id) });
 }));

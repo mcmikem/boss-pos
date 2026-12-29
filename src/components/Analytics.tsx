@@ -321,14 +321,14 @@ export default function Analytics({
   // whole table, not the in-memory 2000-row cap), so prefer them when loaded.
   const displayIncome = serverWindowSummary ? serverWindowSummary.revenue : totalIncome;
   const displayDesignRevenue = serverWindowSummary ? (serverWindowSummary.designRevenue || 0) : designRevenue;
-  const displayNetProfit = serverWindowSummary ? serverWindowSummary.netProfit : netProfit;
+  const displayNetProfit = serverWindowSummary?.netProfit ?? netProfit;
   // VAT collected inside these sales (server-stamped per sale). Falls back to
   // the in-memory rows when the server window hasn't loaded.
   // The "How?" list has to be the SAME numbers as the figure it explains. When
   // the server window is authoritative it sends every component, so use them
   // rather than mixing a server total with phone-side rows.
   const shownRevenue = serverWindowSummary ? serverWindowSummary.revenue : revenue;
-  const shownCogs = serverWindowSummary ? serverWindowSummary.cogs : cogs;
+  const shownCogs = serverWindowSummary?.cogs ?? cogs;
   const shownDesignProfit = serverWindowSummary ? (serverWindowSummary.designProfit || 0) : designProfit;
   const shownExpenses = serverWindowSummary ? serverWindowSummary.expenseTotal : totalExpenses;
   // Counted in the figure above, and named: an expense still awaiting a

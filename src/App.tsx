@@ -183,7 +183,7 @@ function removeDeletedExpense(id: string): void {
 const SETTINGS_SYNC_KEYS = new Set([
   'shopName','themeId','vibe','defaultPaymentMethod','dailyGoalNum','dailyGoalRevenue','loyaltyEveryN','loyaltyPct','discountPinAbove','commissionPct','receiptFooter','shopType','language','usdRate','momoFeePct','ownerPhone','communityGroupUrl',
   'categories','expenseCategories','showTailoring','showDesign','showBookings','showRepairs','sheetsUrl','eodCapital','branches','lockMinutes','features','ownerName','closeReminderLeadMin','closeReminderSound','closeSummaryAuto',
-  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName','shopPhone','shopLocation','shopTin','momoMtnCode','momoAirtelCode','trades','closeOptions','receiptLogoUrl',
+  'openTime','closeTime','closedDays','blindClose','closeNotifyOwner','cashierTabs','creditBookName','shopPhone','shopLocation','shopTin','momoMtnCode','momoAirtelCode','trades','closeOptions','receiptLogoUrl','cashierHandover',
 ]);
 function serializeSettings(s: StoreSettings): string {
   const filtered: Record<string, unknown> = {};
@@ -2928,10 +2928,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     // while an offline-queued DELETE is still waiting to flush.
     addDeletedExpense(expenseId);
     setExpenses(prev => prev.filter(e => e.id !== expenseId));
-    try { await expenseApi.remove(expenseId); } catch {
+    try { await expenseApi.remove(expenseId); return true; } catch (err) {
       removeDeletedExpense(expenseId);
       if (prev) setExpenses(list => [prev, ...list]);
-      triggerToast('Failed to delete expense', 'error');
+      const why = err instanceof Error && /manager/i.test(err.message) ? err.message : 'Failed to delete expense';
+      triggerToast(why, 'error');
+      return false;
     }
   };
 

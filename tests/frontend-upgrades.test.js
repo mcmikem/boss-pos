@@ -251,7 +251,7 @@ test('one PIN per person: the lock screen asks whose PIN it is', () => {
   // with the person AND their role token.
   const unlock = server.match(/app\.post\('\/api\/staff\/unlock'[\s\S]*?\n\}\)\);/)?.[0] || '';
   assert.match(unlock, /'staff:' \+ attemptKey\(clientIp\(req\)\)/);
-  assert.match(unlock, /LOCKOUT_FAILURES/);
+  assert.match(unlock, /recordPinFailure\(key, now\)/);
   assert.match(unlock, /verifyStoredPin\(row\.pin_hash, pin\)/);
   assert.match(unlock, /ambiguous: true/);
   assert.match(unlock, /signToken\(person\.role, person\.id\)/);

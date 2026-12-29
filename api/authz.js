@@ -26,3 +26,32 @@ export function selfUndoAllowed({ saleStaffId, saleActorId, actorId, ageMs, refu
   return ageMs <= windowMs;
 }
 
+
+// Wrong PINs: every fifth miss in a row locks for longer. A 4-digit PIN has only
+// 10,000 values, so a flat short wait let someone try them all in a day.
+export const PIN_LOCK_STEPS_MS = [30 * 1000, 5 * 60 * 1000, 30 * 60 * 1000, 2 * 60 * 60 * 1000];
+export const PIN_FORGET_AFTER_MS = 24 * 60 * 60 * 1000;
+
+export function pinFailure({ failures = 0, lastFailedAt = 0, now, every = 5 }) {
+  const stale = !lastFailedAt || now - lastFailedAt > PIN_FORGET_AFTER_MS;
+  const count = (stale ? 0 : failures) + 1;
+  if (count % every !== 0) return { failures: count, lockedUntil: 0 };
+  const step = Math.min(count / every - 1, PIN_LOCK_STEPS_MS.length - 1);
+  return { failures: count, lockedUntil: now + PIN_LOCK_STEPS_MS[step] };
+}
+
+export function lockMessage(ms) {
+  const minutes = Math.ceil(ms / 60000);
+  const wait = ms <= 60000 ? `${Math.ceil(ms / 1000)} seconds` : minutes < 60 ? `${minutes} minutes` : `${Math.ceil(minutes / 60)} hours`;
+  return `Too many attempts. Try again in ${wait}.`;
+}
+
+// A seller may remove their own mistake on the day they made it. Anything else
+// is the manager's. Days are Kampala days (UTC+3).
+export function ownEntryToday({ entryActorIds = [], actorId, createdAt, now = Date.now() }) {
+  if (!actorId || !entryActorIds.some((id) => String(id || '') === String(actorId))) return false;
+  const at = Date.parse(String(createdAt || ''));
+  if (!Number.isFinite(at)) return false;
+  const day = (ms) => new Date(ms + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return day(at) === day(now);
+}
