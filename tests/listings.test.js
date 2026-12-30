@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readListing, buyEnabled, registerBuyPublic } from '../api/listings.js';
-import { readPage } from '../api/shopPage.js';
+import { readListing, buyEnabled, registerBuyPublic, readPage } from '../api/shopPage.js';
 
 const good = { name: 'Used fridge', price: 350000, place: 'Ntinda', seller: 'Sam', phone: '0772 123456' };
 
