@@ -4209,18 +4209,18 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               </span>
             )}
           </div>
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, 'sell')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, 'sell')}</span>
         </button>
         <button onClick={() => { setActiveTab(isManager ? 'analytics' : 'expenses'); setShowMore(false); }} aria-label={isManager ? 'Money' : 'Spend'}
           className={`flex flex-col items-center justify-center flex-1 min-w-0 h-full py-1 select-none transition-all active:scale-95 ${activeTab === 'analytics' || activeTab === 'expenses' ? 'text-gold-brand font-black' : 'text-zinc-500 hover:text-zinc-300'}`}
           aria-current={activeTab === 'analytics' || activeTab === 'expenses' ? 'page' : undefined} id="money-nav-btn">
           <Wallet className="w-5 h-5 mb-1" />
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, isManager ? 'money' : 'spend')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, isManager ? 'money' : 'spend')}</span>
         </button>
         <button onClick={() => setShowMore(true)} aria-label="More options" aria-expanded={showMore}
           className={`flex flex-col items-center justify-center flex-1 min-w-0 h-full py-1 select-none transition-all active:scale-95 ${showMore || (activeTab !== 'sales' && activeTab !== 'analytics' && activeTab !== 'expenses') ? 'text-gold-brand font-black' : 'text-zinc-500 hover:text-zinc-300'}`} id="more-nav-btn">
           <Ellipsis className="w-5 h-5 mb-1" />
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, 'more')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, 'more')}</span>
         </button>
       </nav>
       ) : (
@@ -4234,29 +4234,29 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
               </span>
             )}
           </div>
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, 'sell')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, 'sell')}</span>
         </button>
         {tabOpen('inventory') && (
         <button onClick={() => setActiveTab('inventory')} aria-label={t(settings.language, 'stock')} className={`flex flex-col items-center justify-center flex-1 min-w-0 h-full py-1 select-none transition-all active:scale-95 ${activeTab === 'inventory' ? 'text-gold-brand font-black' : 'text-zinc-500 hover:text-zinc-300'}`} aria-current={activeTab === "inventory" ? "page" : undefined} id="inventory-nav-btn">
           <Package className="w-5 h-5 mb-1" />
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, 'stock')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, 'stock')}</span>
         </button>
         )}
         <button onClick={() => { setActiveTab('expenses'); }} aria-label={t(settings.language, 'spend')} className={`flex flex-col items-center justify-center flex-1 min-w-0 h-full py-1 select-none transition-all active:scale-95 ${activeTab === 'expenses' ? 'text-gold-brand font-black' : 'text-zinc-500 hover:text-zinc-300'}`} aria-current={activeTab === "expenses" ? "page" : undefined} id="expenses-nav-btn">
           <Wallet className="w-5 h-5 mb-1" />
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, 'spend')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, 'spend')}</span>
         </button>
         {tabOpen('analytics') && (
         <button onClick={() => { setActiveTab('analytics'); setShowSuppliers(false); }} aria-label={t(settings.language, 'salesTab')} className={`flex flex-col items-center justify-center flex-1 min-w-0 h-full py-1 select-none transition-all active:scale-95 ${activeTab === 'analytics' ? 'text-gold-brand font-black' : 'text-zinc-500 hover:text-zinc-300'}`} aria-current={activeTab === "analytics" ? "page" : undefined} id="analytics-nav-btn">
           <ReceiptText className="w-5 h-5 mb-1" />
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, 'salesTab')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, 'salesTab')}</span>
         </button>
         )}
         {/* Close day follows the manager's cashier doors — blind hides totals. */}
         {tabOpen('registers') && (
         <button onClick={() => setActiveTab('registers')} aria-label={t(settings.language, 'closeDay')} className={`flex flex-col items-center justify-center flex-1 min-w-0 h-full py-1 select-none transition-all active:scale-95 ${activeTab === 'registers' ? 'text-gold-brand font-black' : 'text-zinc-500 hover:text-zinc-300'}`} aria-current={activeTab === "registers" ? "page" : undefined} id="registers-nav-btn">
           <LayoutGrid className="w-5 h-5 mb-1" />
-          <span className="text-xs font-bold uppercase tracking-wider">{t(settings.language, 'closeDay')}</span>
+          <span className="max-w-full truncate text-[11px] sm:text-xs font-bold uppercase sm:tracking-wider">{t(settings.language, 'closeDay')}</span>
         </button>
         )}
       </nav>

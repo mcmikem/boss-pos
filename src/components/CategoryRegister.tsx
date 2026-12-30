@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import StatementModal from './StatementModal';
 import BeginnerTip from './BeginnerTip';
-import { t } from '../utils/i18n';
+import { pick, t } from '../utils/i18n';
 import type { CreditEat, CreditPayment, ProductionRegister, WastageLog, Product, MomoTransfer, Sale, Expense, StaffMember, ProductionPlanRecord } from '../types';
 import { localDayKey, localMonthKey, todayLocalKey, middayStamp, shiftDayKey, formatTime, formatDate } from '../utils/dates';
 import { daysOverdue, ageingBucket } from '../utils/creditAge';
@@ -1418,6 +1418,7 @@ export default function CategoryRegister({
   if (!showDetails) {
     return (
       <SimpleClose
+        lang={lang}
         soldToday={soldIn} onPhone={phoneIn}
         shouldHave={drawerLines.reduce((a, l) => a + l.drawer, 0)}
         startOfDay={total((c) => getOpeningCapital(todayKey, c, eodCapital))} cashSales={Math.max(0, soldIn - phoneIn)}
@@ -1434,13 +1435,13 @@ export default function CategoryRegister({
         blind={blind} closedAt={dayClosedAt}
         formatCurrency={formatCurrency} onFinish={finishSimple} onDetails={() => openDetails('close-summary')}
         jobs={[
-          ...(closeOn.losses ? [{ label: 'Leftovers & spoilt', open: () => openDetails('close-losses') }] : []),
-          ...(closeOn.stock && showProduction ? [{ label: 'Check stock', open: () => openDetails('close-balance') }] : []),
-          ...(closeOn.plan ? [{ label: 'Plan tomorrow', open: () => openDetails('close-plan') }] : []),
-          ...(closeOn.credit && !salesOpen ? [{ label: 'Debts', open: () => setShowDebts(true) }] : []),
-          { label: 'Money moved', open: () => openDetails('close-money') },
-          { label: 'Money summary', open: () => openDetails('close-summary') },
-          ...(onPrintClose ? [{ label: 'Print', open: () => onPrintClose(simpleArea || undefined) }] : []),
+          ...(closeOn.losses ? [{ label: pick(lang, 'Leftovers & spoilt', 'Ebisigadde n’ebyonoonese'), open: () => openDetails('close-losses') }] : []),
+          ...(closeOn.stock && showProduction ? [{ label: pick(lang, 'Check stock', 'Kebera sitoko'), open: () => openDetails('close-balance') }] : []),
+          ...(closeOn.plan ? [{ label: pick(lang, 'Plan tomorrow', 'Teekateeka enkya'), open: () => openDetails('close-plan') }] : []),
+          ...(closeOn.credit && !salesOpen ? [{ label: pick(lang, 'Debts', 'Amabanja'), open: () => setShowDebts(true) }] : []),
+          { label: pick(lang, 'Money moved', 'Ssente eziggiddwamu'), open: () => openDetails('close-money') },
+          { label: pick(lang, 'Money summary', 'Ebya ssente'), open: () => openDetails('close-summary') },
+          ...(onPrintClose ? [{ label: pick(lang, 'Print', 'Kuba ku lupapula'), open: () => onPrintClose(simpleArea || undefined) }] : []),
         ]}
         onShare={summarySentId ? () => void shareSentSummary() : notifyOwner && onSendClose ? () => onSendClose(simpleArea || undefined) : undefined}
         onReopen={() => void reopenDay()}>

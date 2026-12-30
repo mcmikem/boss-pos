@@ -130,7 +130,7 @@ const LU: Record<SellKey, string> = {
   stock: 'Sitoko',
   spend: 'Saasaanya',
   reports: 'Lipooti',
-  salesTab: 'Ebitundiddwa',
+  salesTab: 'Lipooti',
   closeDay: 'Ggalawo',
   searchItems: 'Noonya ebintu...',
   searchAll: 'Noonya oba sikaani',
@@ -232,3 +232,6 @@ export function t(lang: unknown, key: SellKey): string {
   if (normalizeLang(lang) === 'luganda') return LU[key] || EN[key];
   return EN[key];
 }
+
+/** For screens whose wording lives beside the markup. */
+export const pick = (lang: unknown, en: string, lu: string): string => (normalizeLang(lang) === 'luganda' ? lu : en);
