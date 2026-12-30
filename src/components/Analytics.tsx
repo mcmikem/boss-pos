@@ -6,7 +6,7 @@ import {
   CalendarDays, Receipt, Info
 } from 'lucide-react';
 import type { Sale, Expense, Product, Supplier, SupplierPrice, CreditPayment, StoreSettings, DesignOrder, SaleItem, MomoTransfer, CreditEat } from '../types';
-import { t } from '../utils/i18n';
+import { t, pick } from '../utils/i18n';
 import { supplierDrift, moneyOutByCategory, tenderByCategory, drawerExpensesByCategory, withGeneralSpend, getOpeningCapital, computeDayCash, type DayCashInput } from '../utils/cashflow';
 import { applySupplierPricesToRecipes } from '../utils/recipe';
 import CreditsLedger from './CreditsLedger';
@@ -746,7 +746,7 @@ const colorsMap: { [key: string]: string } = {
           {onFixMany && !showSuppliers && (
             <button onClick={onFixMany}
               className="px-4 min-h-[44px] inline-flex items-center justify-center bg-zinc-900 border border-zinc-800 hover:border-gold-brand text-zinc-300 rounded-xl text-xs font-black uppercase tracking-widest cursor-pointer">
-              Fix many
+              {pick(lang, 'Fix many', 'Golola bingi')}
             </button>
           )}
           <button onClick={() => setShowSuppliers(!showSuppliers)}
@@ -935,7 +935,7 @@ const colorsMap: { [key: string]: string } = {
 
           <button type="button" onClick={() => setShowMore(v => !v)} aria-expanded={showMore}
             className="w-full h-12 rounded-2xl border border-white/10 bg-zinc-900 text-gold-brand text-xs font-black uppercase tracking-widest cursor-pointer">
-            {showMore ? 'Show less' : 'More reports'}
+            {showMore ? pick(lang, 'Show less', 'Kendeeza') : pick(lang, 'More reports', 'Lipooti endala')}
           </button>
           {showMore && (<>
           {top}

@@ -33,7 +33,7 @@ import QuickExpenseModal from './QuickExpenseModal';
 import ProfitAnalyzerModal from './ProfitAnalyzerModal';
 import Fuse from 'fuse.js';
 import { unitLabel, parseQty } from '../utils/units';
-import { t } from '../utils/i18n';
+import { t, pick } from '../utils/i18n';
 import { isOn } from '../utils/features';
 import { allowBatchToday, batchAllowedToday } from '../utils/batchAsk';
 import { findMissingProduction, openingForDay, leftoverFor, prevDayKey } from '../utils/cashflow';
@@ -1951,7 +1951,7 @@ export default function Sales({
         value={customerName} onChange={(e) => setCustomerName(e.target.value)}
         className={`w-full ${dense ? 'h-11' : 'h-11'} ${onDark ? 'bg-[#0A0A0A]' : 'bg-[#141414]'} border border-white/5 text-gold-light rounded-xl px-3 text-sm outline-none focus:border-gold-brand`} />
       {paymentMethod === 'Credit / Book' && alreadyOwes > 0 && (
-        <p role="status" className="text-xs font-bold text-amber-300">Already owes {formatCurrency(alreadyOwes)}</p>
+        <p role="status" className="text-xs font-bold text-amber-300">{pick(lang, 'Already owes', 'Abanjibwa dda')} {formatCurrency(alreadyOwes)}</p>
       )}
       {showVipOffer && (
         <button type="button" onClick={applyVip}
@@ -2035,21 +2035,21 @@ export default function Sales({
       {!simpleTill && (
         <button type="button" onClick={() => setShowMore(!showMore)} aria-expanded={showMore}
           className="w-full h-11 flex items-center justify-center gap-1.5 text-sm font-bold text-zinc-400 cursor-pointer">
-          <Ellipsis className="w-4 h-4" aria-hidden="true" /> {showMore ? 'Less' : 'More'}
+          <Ellipsis className="w-4 h-4" aria-hidden="true" /> {showMore ? pick(lang, 'Less', 'Bitono') : t(lang, 'more')}
         </button>
       )}
       {showMore && canEditPrices && !pastDay && (
-        <label className="block text-xs font-bold text-zinc-400">Sold on (for an old sale)
+        <label className="block text-xs font-bold text-zinc-400">{pick(lang, 'Sold on (for an old sale)', 'Olunaku lwe kyatundibwa (ebyayita)')}
           <input type="date" aria-label="Day of this sale" max={todayLocalKey()} value={saleDay || todayLocalKey()} onChange={(e) => setSaleDay(e.target.value)}
             className="mt-1 w-full h-11 rounded-xl bg-[#0A0A0A] border border-white/10 px-3 text-base text-white" />
         </label>
       )}
       {showMore && canPayPart() && (
-        <button type="button" onClick={() => setPayingPart(true)} className="w-full h-11 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">Pay part</button>
+        <button type="button" onClick={() => setPayingPart(true)} className="w-full h-11 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">{pick(lang, 'Pay part', 'Sasulako')}</button>
       )}
       {showMore && !simpleTill && (
         <button type="button" onClick={saveQuote} className="w-full h-11 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer flex items-center justify-center gap-1.5">
-          <FileText className="w-4 h-4" aria-hidden="true" /> Save as quote
+          <FileText className="w-4 h-4" aria-hidden="true" /> {pick(lang, 'Save as quote', 'Tereka ng’ebbeeyi')}
         </button>
       )}
       {knownCustomers.length > 0 && (
@@ -2062,8 +2062,8 @@ export default function Sales({
 
   const renderOldSale = () => pastDay ? (
         <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-950/30 px-3 py-2">
-          <span className="text-sm font-black text-amber-300">Old sale: {pastDay.split('-').reverse().join('/')}</span>
-          <button type="button" onClick={() => setSaleDay('')} className="h-9 px-3 rounded-lg border border-amber-500/40 text-xs font-bold text-amber-200 cursor-pointer">Back to today</button>
+          <span className="text-sm font-black text-amber-300">{pick(lang, 'Old sale', 'Kyatundibwa')}: {pastDay.split('-').reverse().join('/')}</span>
+          <button type="button" onClick={() => setSaleDay('')} className="h-9 px-3 rounded-lg border border-amber-500/40 text-xs font-bold text-amber-200 cursor-pointer">{pick(lang, 'Back to today', 'Dda ku leero')}</button>
         </div>
   ) : null;
 
@@ -2162,7 +2162,7 @@ export default function Sales({
                   {cart.length === 0 && lastSaleItems && lastSaleItems.length > 0 && (
                     <button onClick={() => { setShowMoreActions(false); repeatLastSale(); }}
                       className="w-full h-11 px-3 rounded-xl text-xs font-black uppercase tracking-wider text-zinc-200 hover:bg-white/5 flex items-center gap-2.5 cursor-pointer">
-                      <RotateCcw className="w-4 h-4 text-gold-brand" /> Repeat last sale
+                      <RotateCcw className="w-4 h-4 text-gold-brand" /> {pick(lang, 'Repeat last sale', 'Ddamu okutunda okusembyeyo')}
                     </button>
                   )}
                   {cart.length === 0 && salesHistory.length > 0 && (
@@ -2735,7 +2735,7 @@ export default function Sales({
                 <button onClick={() => { setShowMoreActions(false); repeatLastSale(); }} data-testid="same-again"
                   title="Puts your last sale back in the cart. Nothing is charged until you press Complete Sale."
                   className="h-9 px-3 rounded-lg border border-gold-brand/40 bg-gold-brand/10 text-gold-brand text-[10px] font-black uppercase tracking-wider active:scale-95 transition-all cursor-pointer shrink-0 flex items-center gap-1.5">
-                  <RotateCcw className="w-3.5 h-3.5" /> Same again
+                  <RotateCcw className="w-3.5 h-3.5" /> {pick(lang, 'Same again', 'Ddamu ebyo')}
                 </button>
               )}
             </div>

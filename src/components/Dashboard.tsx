@@ -14,7 +14,7 @@ import {
   Printer
 } from 'lucide-react';
 import type { Sale, Expense, Product, StoreSettings, MomoTransfer, CreditPayment } from '../types';
-import { t } from '../utils/i18n';
+import { t, pick } from '../utils/i18n';
 import { localDayKey, todayLocalKey, formatDate, formatDateTime, formatTime } from '../utils/dates';
 import { cashGiven } from '../utils/receipt';
 import { eateryDayClose } from '../utils/eateryClose';
@@ -214,26 +214,26 @@ export default function Dashboard({
             id="repeat-last-sale-btn"
           >
             <Zap className="w-3.5 h-3.5 text-gold-brand" />
-            Repeat Last Sale
+            {pick(settings.language, 'Repeat Last Sale', 'Ddamu okutunda okusembyeyo')}
           </button>
         )}
       </ScreenHeader>
 
       {/* Hero number: the one figure that matters most today. */}
       <section className="boss-card p-5 rounded-2xl border border-gold-brand/30 bg-gold-brand/5">
-        <p className="text-[10px] font-black text-gold-brand uppercase tracking-widest mb-1">Today's sales</p>
+        <p className="text-[10px] font-black text-gold-brand uppercase tracking-widest mb-1">{pick(settings.language, "Today's sales", 'Ebitundiddwa leero')}</p>
         <p className="text-4xl font-black text-white font-display tracking-tight">{formatCurrency(todaySalesSum)}</p>
         <div className="flex items-center gap-4 mt-2">
-          <span className="text-xs font-bold text-zinc-400">{todaySales.length} sale{todaySales.length !== 1 ? 's' : ''}</span>
+          <span className="text-xs font-bold text-zinc-400">{pick(settings.language, `${todaySales.length} sale${todaySales.length !== 1 ? 's' : ''}`, `Emirundi ${todaySales.length}`)}</span>
           {!profitUnknown && (<span className={`text-xs font-bold ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-            {netProfit >= 0 ? 'Profit' : 'Loss'}: {formatCurrency(Math.abs(netProfit))}
+            {netProfit >= 0 ? pick(settings.language, 'Profit', 'Amagoba') : pick(settings.language, 'Loss', 'Okufiirwa')}: {formatCurrency(Math.abs(netProfit))}
           </span>)}
           {lowStockItems.length > 0 && (
             <span className="text-xs font-bold text-amber-400">{lowStockItems.length} low stock</span>
           )}
         </div>
         {todaySales.length === 0 && (
-          <p className="text-xs text-zinc-500 font-bold mt-2">No sales yet today. Start selling!</p>
+          <p className="text-xs text-zinc-500 font-bold mt-2">{pick(settings.language, 'No sales yet today. Start selling!', 'Tewannaba kutunda leero. Tandika!')}</p>
         )}
       </section>
 
@@ -274,13 +274,12 @@ export default function Dashboard({
           id="kpi-cash-box"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-emerald-400 bg-emerald-950/40 px-2 py-1 border border-emerald-800/30 rounded-lg uppercase tracking-wider truncate">Cash Box</span>
+            <span className="text-xs font-bold text-emerald-400 bg-emerald-950/40 px-2 py-1 border border-emerald-800/30 rounded-lg uppercase tracking-wider truncate">{pick(settings.language, 'Cash Box', 'Kesi')}</span>
             <Coins className="w-5 h-5 text-emerald-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Sente Enkalu</p>}
             <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(cashInHand)}>{formatCurrency(cashInHand)}</p>
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">Cash in drawer</p>
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">{pick(settings.language, 'Cash in drawer', 'Eziri mu duloowa')}</p>
           </div>
         </button>
 
@@ -292,13 +291,12 @@ export default function Dashboard({
           id="kpi-momo-collected"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-yellow-400 bg-yellow-950/45 px-2 py-1 border border-yellow-800/30 rounded-lg uppercase tracking-wide leading-tight">MoMo Received</span>
+            <span className="text-xs font-bold text-yellow-400 bg-yellow-950/45 px-2 py-1 border border-yellow-800/30 rounded-lg uppercase tracking-wide leading-tight">{pick(settings.language, 'MoMo Received', 'Ez’oku ssimu')}</span>
             <Smartphone className="w-5 h-5 text-yellow-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Sente z'Esimu</p>}
             <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(momoTotal)}>{formatCurrency(momoTotal)}</p>
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">MTN & Airtel + phone top-up</p>
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">{pick(settings.language, 'MTN & Airtel + phone top-up', 'MTN ne Airtel')}</p>
           </div>
         </button>
 
@@ -310,13 +308,12 @@ export default function Dashboard({
           id="kpi-credit-book"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-blue-400 bg-blue-950/40 px-2 py-1 border border-blue-800/30 rounded-lg uppercase tracking-wide leading-tight">Credit Today</span>
+            <span className="text-xs font-bold text-blue-400 bg-blue-950/40 px-2 py-1 border border-blue-800/30 rounded-lg uppercase tracking-wide leading-tight">{pick(settings.language, 'Credit Today', 'Ebbanja lya leero')}</span>
             <BookOpen className="w-5 h-5 text-blue-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Amabanja</p>}
             <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(creditIssued)}>{formatCurrency(creditIssued)}</p>
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">Given on credit today</p>
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">{pick(settings.language, 'Given on credit today', 'Ebiweereddwa ku bbanja leero')}</p>
           </div>
         </button>
 
@@ -328,11 +325,10 @@ export default function Dashboard({
           id="kpi-magoba-profit"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-gold-brand bg-gold-brand/10 px-2 py-1 border border-gold-brand/20 rounded-lg uppercase tracking-wide leading-tight">Today's Profit</span>
+            <span className="text-xs font-bold text-gold-brand bg-gold-brand/10 px-2 py-1 border border-gold-brand/20 rounded-lg uppercase tracking-wide leading-tight">{pick(settings.language, "Today's Profit", 'Amagoba ga leero')}</span>
             <TrendingUp className="w-5 h-5 text-gold-brand shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
-            {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Magoba</p>}
             {profitUnknown ? (
               <p className="text-sm font-bold text-zinc-300 mt-1 leading-snug">Add buying prices in Stock to see profit</p>
             ) : (<>

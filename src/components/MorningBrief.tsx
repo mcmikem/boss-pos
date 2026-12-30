@@ -1,6 +1,7 @@
 // Boss morning briefing: one glance before the day starts — sold today vs
 // yesterday, who still owes (credit), what is running out, what hasn't
 // synced. Manager-only, every tile jumps to the screen that fixes it.
+import { pick } from '../utils/i18n';
 import { PAYMENT_EVENT, accessUntil, daysLeft, shopId } from '../utils/shopAccount';
 import { useMemo, useState, useEffect } from 'react';
 import { bookingApi } from '../api';
@@ -14,6 +15,7 @@ import { isLiveSale } from '../utils/saleStatus';
 import { stockoutLosses } from '../utils/stockout';
 
 interface MorningBriefProps {
+  lang?: unknown;
   sales: Sale[];
   products: Product[];
   creditEats: CreditEat[];
@@ -35,14 +37,14 @@ interface MorningBriefProps {
   sellerName?: string;
 }
 
-function greeting(): string {
+function greeting(lang: unknown): string {
   const h = new Date().getHours();
-  if (h < 12) return 'Good morning';
-  if (h < 17) return 'Good afternoon';
-  return 'Good evening';
+  if (h < 12) return pick(lang, 'Good morning', 'Wasuze otya');
+  if (h < 17) return pick(lang, 'Good afternoon', 'Osiibye otya');
+  return pick(lang, 'Good evening', 'Osiibye otya');
 }
 
-export default function MorningBrief({ sales, products, creditEats, pendingCount, lastSyncedAt = null, formatCurrency, onNavigate, onSync, dailyGoal, dailyGoalRevenue, expenses = [], momoTransfers = [], eodCapital, managerView = true, sellerName = '', creditPayments = [] }: MorningBriefProps) {
+export default function MorningBrief({ lang, sales, products, creditEats, pendingCount, lastSyncedAt = null, formatCurrency, onNavigate, onSync, dailyGoal, dailyGoalRevenue, expenses = [], momoTransfers = [], eodCapital, managerView = true, sellerName = '', creditPayments = [] }: MorningBriefProps) {
   // Cashier shift card: greeting, MY sales today, handover, sync — the
   // worker's own work, never revenue/debts/drawer (manager-only numbers).
   const shift = useMemo(() => {
@@ -175,11 +177,13 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
     };
   }, [sales, products, creditEats, creditPayments, expenses, momoTransfers, eodCapital]);
 
+  const say = (en: string, lu: string) => pick(lang, en, lu);
+
   const tiles = [
     {
-      label: 'Sold today',
+      label: say('Sold today', 'Otunze leero'),
       value: formatCurrency(brief.today.revenue),
-      sub: `${brief.today.count} sales${brief.delta === null ? '' : ` • ${brief.delta >= 0 ? '+' : ''}${brief.delta}% vs yday`}`,
+      sub: `${say(`${brief.today.count} sales`, `emirundi ${brief.today.count}`)}${brief.delta === null ? '' : ` • ${brief.delta >= 0 ? '+' : ''}${brief.delta}% ${say('vs yday', 'ku jjo')}`}`,
       tone: 'text-cyan-300',
       icon: brief.delta !== null && brief.delta < 0
         ? <TrendingDown className="w-3.5 h-3.5 text-rose-400" />
@@ -187,9 +191,9 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       act: () => onNavigate('analytics'),
     },
     {
-      label: 'Still owed',
+      label: say('Still owed', 'Amabanja'),
       value: formatCurrency(brief.owed),
-      sub: brief.owed > 0 ? 'tap to collect' : 'nobody owes',
+      sub: brief.owed > 0 ? say('tap to collect', 'koona okubanja') : say('nobody owes', 'tewali abanjibwa'),
       detail: brief.owed > 0
         ? `${formatCurrency(brief.owed)} is owed to the shop. It is not money in the drawer until it is collected.`
         : 'Nobody owes the shop.',
@@ -199,9 +203,9 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       act: () => onNavigate('registers'),
     },
     {
-      label: 'Low stock',
+      label: say('Low stock', 'Biggwaako'),
       value: String(brief.low),
-      sub: brief.low > 0 ? 'tap to restock' : 'shelves ok',
+      sub: brief.low > 0 ? say('tap to restock', 'koona oyongere') : say('shelves ok', 'sitoko mulungi'),
       detail: brief.low > 0
         ? `${brief.low} item${brief.low === 1 ? ' is' : 's are'} at or below the reorder point. Buying more costs money, so it is a decision, not a warning to ignore.`
         : 'Every item is above its reorder point.',
@@ -211,13 +215,13 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       act: () => onNavigate('inventory'),
     },
     {
-      label: 'Unsynced',
+      label: say('Unsynced', 'Tebinnaweerezebwa'),
       value: String(pendingCount),
       sub: pendingCount > 0
-        ? 'tap to sync — sales wait on this phone'
+        ? say('tap to sync — sales wait on this phone', 'koona okuweereza')
         : lastSyncedAt
-          ? `all synced ${Math.max(0, Math.round((Date.now() - lastSyncedAt) / 60000))}m ago`
-          : 'all synced',
+          ? say(`all synced ${Math.max(0, Math.round((Date.now() - lastSyncedAt) / 60000))}m ago`, 'byonna biweerezeddwa')
+          : say('all synced', 'byonna biweerezeddwa'),
       detail: pendingCount > 0
         ? `${pendingCount} change${pendingCount === 1 ? ' is' : 's are'} on this phone that the server has not taken yet. They are safe — they leave the phone as soon as there is a network.`
         : lastSyncedAt
@@ -229,7 +233,7 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       act: onSync,
     },
     {
-      label: 'In drawer',
+      label: say('In drawer', 'Mu duloowa'),
       value: brief.inDrawers < 0
         ? `${formatCurrency(Math.abs(Math.round(brief.inDrawers)))} short`
         : formatCurrency(Math.round(brief.inDrawers)),
@@ -268,7 +272,7 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
           <div className="flex items-center gap-3">
             <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
             <p className="text-[11px] font-black text-zinc-300 uppercase tracking-wider flex-1 min-w-0 truncate">
-              {greeting()}{shift.name ? `, ${shift.name}` : ''} — your shift
+              {greeting(lang)}{shift.name ? `, ${shift.name}` : ''} — your shift
             </p>
             <p className="text-xs font-black text-gold-brand tabular-nums shrink-0">
               {shift.count} sale{shift.count !== 1 ? 's' : ''} • {formatCurrency(shift.total)}
@@ -323,13 +327,13 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       <div className="flex items-center gap-2">
         <Sunrise className="w-4 h-4 text-gold-brand shrink-0" />
         <h3 className="text-xs font-black text-white uppercase tracking-widest font-display flex-1 min-w-0 truncate">
-          {greeting()}
+          {greeting(lang)}
         </h3>
         {/* A shop that sold nothing yesterday had nothing to close. */}
         {brief.soldYesterday > 0 && (
           <span className={`text-[11px] font-black shrink-0 ${brief.closedDepts > 0 ? 'text-emerald-400' : 'text-amber-300'}`}
             title={brief.closedDepts > 0 ? 'Yesterday was closed' : 'Yesterday was never closed'}>
-            {brief.closedDepts > 0 ? 'Yesterday closed ✓' : 'Close yesterday'}
+            {brief.closedDepts > 0 ? say('Yesterday closed ✓', 'Ogw’eggulo gwaggalwa ✓') : say('Close yesterday', 'Ggalawo jjo')}
           </span>
         )}
         {collapsed && (
@@ -348,7 +352,7 @@ export default function MorningBrief({ sales, products, creditEats, pendingCount
       <div className="mt-3">
       {brief.topSeller && brief.topSeller.count > 0 && (
         <p className="text-[10px] font-black text-zinc-400 uppercase tracking-widest mb-2 truncate">
-          ★ Seller of the day: <span className="text-gold-brand">{brief.topSeller.name}</span>
+          ★ {say('Seller of the day', 'Asinze okutunda')}: <span className="text-gold-brand">{brief.topSeller.name}</span>
           <span className="text-zinc-500"> • {formatCurrency(brief.topSeller.total)} ({brief.topSeller.count} sale{brief.topSeller.count !== 1 ? 's' : ''})</span>
           {brief.rushHour >= 0 && brief.rushCount >= 2 && (
             <span className="text-zinc-500"> • rush ~{brief.fmtHour(brief.rushHour)} ({brief.rushCount})</span>

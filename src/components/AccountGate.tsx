@@ -13,7 +13,7 @@ const BUSINESSES = [
   ['chapati', '🫓', 'Chapati / rolex', 'Chapati / rolex'], ['eatery', '☕', 'Snacks / eatery', 'Emmere ey’amangu'],
   ['restaurant', '🍲', 'Restaurant', 'Ekirabo ky’emmere'], ['shop', '🛒', 'Shop', 'Edduuka'],
   ['wholesale', '📦', 'Wholesale / depot', 'Ebyamaguzi ku jjumla'], ['stationery', '🖨️', 'Stationery / print', 'Sitetsoneri'],
-  ['tailor', '🧵', 'Tailor', 'Omutunzi'], ['salon', '💈', 'Salon / barber', 'Saluuni'], ['repair', '🔧', 'Repairs', 'Okuddaabiriza'],
+  ['tailor', '🧵', 'Tailor', 'Omutunzi w’engoye'], ['salon', '💈', 'Salon / barber', 'Saluuni'], ['repair', '🔧', 'Repairs', 'Okuddaabiriza'],
 ];
 
 interface Status {

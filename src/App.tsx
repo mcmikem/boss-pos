@@ -3606,12 +3606,12 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           <div className="flex flex-col">
           {sales.length === 0 && products.length > 0 && cart.length === 0 && (
             <p className="mb-3 rounded-2xl border border-gold-brand/40 bg-gold-brand/5 px-4 py-3 text-sm font-bold text-white">
-              {settings.language === 'luganda' ? 'Koona + ku ekyo kasitoma ky’agula.' : 'Tap + on what the customer is buying.'}
+              {settings.language === 'luganda' ? 'Koona + ku kintu kasitoma ky’agula.' : 'Tap + on what the customer is buying.'}
             </p>
           )}
           <div className={products.length > 0 ? 'order-last' : ''}>
           {isOn(settings.features, 'briefing') && sales.length > 0 && (
-            <MorningBrief sales={sales} products={products} creditEats={creditEats} pendingCount={pendingCount} lastSyncedAt={lastSyncedAt}
+            <MorningBrief lang={settings.language} sales={sales} products={products} creditEats={creditEats} pendingCount={pendingCount} lastSyncedAt={lastSyncedAt}
               formatCurrency={formatCurrency} onNavigate={(t) => setActiveTab(t)} onSync={handleForceSync}
               dailyGoal={settings.dailyGoalNum} dailyGoalRevenue={settings.dailyGoalRevenue} expenses={expenses} momoTransfers={momoTransfers} eodCapital={settings.eodCapital}
               managerView={isManager || !staffConfigured} sellerName={activeStaff?.name || staffName} creditPayments={creditPayments} />

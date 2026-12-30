@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { Wallet, Coins, Plus, Trash2, X, Settings2, Hash, Check, Edit2, TrendingDown } from 'lucide-react';
 import type { Expense, Product } from '../types';
-import { t } from '../utils/i18n';
+import { t, pick } from '../utils/i18n';
 import QuickExpenseModal from './QuickExpenseModal';
 import ExpenseDetailModal from './ExpenseDetailModal';
 import { localDayKey, localMonthKey, todayLocalKey, formatDate } from '../utils/dates';
@@ -103,7 +103,7 @@ export default function Expenses({
         return { label: 'This month', filter: (ts: string) => localMonthKey(ts) === month };
       }
       default:
-        return { label: 'All time', filter: () => true };
+        return { label: pick(lang, 'All time', 'Ebiro byonna'), filter: () => true };
     }
   }, [timeFilter]);
 
@@ -193,7 +193,7 @@ export default function Expenses({
                 ? 'bg-gold-brand border-gold-brand text-black'
                 : 'bg-[#141414]/60 border-white/5 text-zinc-400 hover:text-zinc-200'
             }`}>
-            {f.label}
+            {pick(lang, f.label, ({ today: 'Leero', week: 'Ennaku 7', month: 'Omwezi guno', all: 'Byonna' } as const)[f.key])}
           </button>
         ))}
       </div>
@@ -227,14 +227,14 @@ export default function Expenses({
       <section className="boss-card p-5 rounded-2xl">
         <div className="flex items-center justify-between mb-1">
           <h3 className="text-xs font-bold text-zinc-300 uppercase tracking-widest flex items-center gap-2">
-            <TrendingDown className="w-4 h-4 text-rose-400" /> Where the money goes
+            <TrendingDown className="w-4 h-4 text-rose-400" /> {pick(lang, 'Where the money goes', 'Ssente gye zigenda')}
           </h3>
           <button onClick={() => setShowCatManager(true)}
             className="flex items-center gap-1 text-[10px] text-zinc-500 hover:text-gold-brand font-bold uppercase tracking-wider transition-colors cursor-pointer">
-            <Settings2 className="w-3.5 h-3.5" /> Manage Categories
+            <Settings2 className="w-3.5 h-3.5" /> {pick(lang, 'Manage Categories', 'Ebika')}
           </button>
         </div>
-        {categoryBreakdown.length > 0 && <p className="text-xs text-zinc-500 mb-4">Tap one to see only its receipts.</p>}
+        {categoryBreakdown.length > 0 && <p className="text-xs text-zinc-500 mb-4">{pick(lang, 'Tap one to see only its receipts.', 'Koona ku kimu olabe lisiiti zaakyo.')}</p>}
         {categoryBreakdown.length === 0 ? (
           <div className="text-center py-8">
             <Coins className="w-10 h-10 text-zinc-700 mx-auto mb-2" />
@@ -267,7 +267,7 @@ export default function Expenses({
                   <div className="h-2 bg-zinc-900 rounded-full overflow-hidden">
                     <div className={`h-full ${color} rounded-full transition-all`} style={{ width: `${barPct}%` }} />
                   </div>
-                  <p className="text-[10px] text-zinc-600 font-bold mt-0.5 uppercase">{cat.count} {cat.count === 1 ? 'entry' : 'entries'} • tap to {active ? 'show all' : 'filter'}</p>
+                  <p className="text-[10px] text-zinc-600 font-bold mt-0.5 uppercase">{pick(lang, `${cat.count} ${cat.count === 1 ? 'entry' : 'entries'} • tap to ${active ? 'show all' : 'filter'}`, `emirundi ${cat.count} • koona ${active ? 'olabe byonna' : 'olondemu'}`)}</p>
                 </button>
               );
             })}
@@ -279,7 +279,7 @@ export default function Expenses({
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold text-zinc-300 uppercase tracking-widest">
-            {t(lang, 'history')} ({categoryFilter || (timeFilter === 'all' ? 'all' : timeRange.label)}) • {t(lang, 'tapRowDetails')}
+            {t(lang, 'history')} ({categoryFilter || (timeFilter === 'all' ? pick(lang, 'all', 'byonna') : timeRange.label)}) • {t(lang, 'tapRowDetails')}
           </h3>
           {categoryFilter && (
             <button onClick={() => setCategoryFilter(null)}
@@ -290,7 +290,7 @@ export default function Expenses({
           {onFixMany && (
             <button onClick={onFixMany}
               className="shrink-0 ml-2 h-11 px-3 bg-zinc-900 border border-zinc-800 text-zinc-300 font-black uppercase tracking-wider rounded-xl text-xs whitespace-nowrap hover:border-gold-brand/40 cursor-pointer">
-              Fix many
+              {pick(lang, 'Fix many', 'Golola bingi')}
             </button>
           )}
         </div>
@@ -323,7 +323,7 @@ export default function Expenses({
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-white uppercase truncate">{exp.description}</p>
                     <p className="text-xs text-zinc-500 font-bold mt-0.5 uppercase truncate">
-                      {exp.category} • {formatDate(exp.timestamp)} • {exp.staffName ? exp.staffName : 'unattributed'} • tap for receipt
+                      {exp.category} • {formatDate(exp.timestamp)} • {exp.staffName ? exp.staffName : pick(lang, 'unattributed', 'tekimanyiddwa')} • {pick(lang, 'tap for receipt', 'koona olabe lisiiti')}
                     </p>
                   </div>
                 </div>
