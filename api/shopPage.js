@@ -2,6 +2,7 @@
 // The address uses a name, never the shop id: the id also opens the lock screen.
 import { randomBytes } from 'node:crypto';
 import { accountPhone } from './shops.js';
+import { buyEnabled } from './listings.js';
 
 export const MAX_SHOWN = 200;
 const SLUG = /^[a-z0-9-]{3,60}$/;
@@ -16,6 +17,8 @@ export function readPage(value) {
   try { page = JSON.parse(value || '{}') || {}; } catch {}
   return {
     on: page.on === true,
+    // The owner's own yes to being listed on BOSS Buy; a shop link alone is not that.
+    buy: page.buy === true,
     slug: typeof page.slug === 'string' ? page.slug : '',
     phone: String(page.phone || ''),
     place: String(page.place || ''),
@@ -67,6 +70,30 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
     });
   });
 
+  // What shops have put on BOSS Buy, for its search page.
+  const shopItems = async () => {
+    const found = await mainSql`SELECT slug, shop_id FROM shop_pages ORDER BY created_at DESC LIMIT 100`;
+    const items = [];
+    for (const { slug, shop_id: shopId } of found) {
+      await openShop(shopId, async (open) => {
+        if (!open) return;
+        const rows = await sql`SELECT key, value FROM settings WHERE key IN ('shopPage','shopName')`;
+        const settings = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+        const page = readPage(settings.shopPage);
+        if (!page.on || !page.buy || page.slug !== slug) return;
+        const products = await sql`SELECT id, name, category, price, variants, imageurl FROM products WHERE deleted = false ORDER BY name`;
+        const shown = new Set(page.items);
+        const shop = settings.shopName || 'Shop';
+        for (const row of products) {
+          if (!shown.has(String(row.id))) continue;
+          const item = publicProduct(row, slug);
+          items.push({ kind: 'shop', id: `${slug}:${row.id}`, name: item.name, price: item.price, from: item.from, photo: item.photo, place: page.place, seller: shop, phone: page.phone, call: page.call, details: '', shop: `/s/${slug}` });
+        }
+      });
+    }
+    return items;
+  };
+
   app.get('/api/public/shop/:slug', withPage(async (req, res, page, settings) => {
     const rows = await sql`SELECT id, name, category, price, variants, imageurl FROM products WHERE deleted = false ORDER BY name`;
     const shown = new Set(page.items);
@@ -102,6 +129,8 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
     const [product] = await sql`SELECT imageurl FROM products WHERE id=${String(req.params.id)} AND deleted = false`;
     await sendUpload(res, product?.imageurl, missing);
   }));
+
+  return shopItems;
 }
 
 export function registerShopPageOwner(app, { sql, mainSql, asHandler, requireManager, currentShop, audit }) {
@@ -113,13 +142,13 @@ export function registerShopPageOwner(app, { sql, mainSql, asHandler, requireMan
   };
 
   app.get('/api/shop-page', requireManager, asHandler(async (req, res) => {
-    res.json((await load()).page);
+    res.json({ ...(await load()).page, buyOpen: buyEnabled() });
   }));
 
   app.put('/api/shop-page', requireManager, asHandler(async (req, res) => {
     const { page: before, shopName } = await load();
     const body = req.body || {};
-    const page = readPage(JSON.stringify({ ...before, on: body.on ?? before.on, phone: body.phone ?? before.phone, place: body.place ?? before.place, call: body.call ?? before.call, items: body.items ?? before.items }));
+    const page = readPage(JSON.stringify({ ...before, on: body.on ?? before.on, buy: body.buy ?? before.buy, phone: body.phone ?? before.phone, place: body.place ?? before.place, call: body.call ?? before.call, items: body.items ?? before.items }));
     page.place = page.place.trim().slice(0, 80);
     page.phone = page.phone.trim().slice(0, 20);
     if (page.on && !accountPhone(page.phone)) return res.status(400).json({ error: 'Enter the WhatsApp number buyers should use, like 0772 123456' });
@@ -138,6 +167,6 @@ export function registerShopPageOwner(app, { sql, mainSql, asHandler, requireMan
     const value = JSON.stringify(page);
     await sql`INSERT INTO settings (key, value) VALUES ('shopPage', ${value}) ON CONFLICT (key) DO UPDATE SET value=${value}`;
     if (page.on !== before.on) await audit('shop.page', page.on ? 'Shop page switched on' : 'Shop page switched off');
-    res.json(page);
+    res.json({ ...page, buyOpen: buyEnabled() });
   }));
 }

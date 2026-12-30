@@ -399,7 +399,7 @@ export default defineConfig(() => {
         name: 'shop-page-route',
         configureServer(server: { middlewares: { use: (fn: (req: { url?: string }, res: unknown, next: () => void) => void) => void } }) {
           server.middlewares.use((req, _res, next) => {
-            if (req.url?.startsWith('/s/')) req.url = '/shop.html';
+            if (req.url?.startsWith('/s/') || /^\/buy(\?|$)/.test(req.url || '')) req.url = '/shop.html';
             next();
           });
         },
@@ -451,7 +451,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/s\//],
+          navigateFallbackDenylist: [/^\/s\//, /^\/buy(\?|$)/],
           runtimeCaching: [
             // Product photos are immutable public assets — CacheFirst means the
             // till serves them instantly from the SW after the first fetch, so

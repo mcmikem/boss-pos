@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Package, MapPin, Search, Phone, Clock } from 'lucide-react';
 import { shopWhatsApp, orderLink, type PublicShop } from './utils/shopPage';
+import { BuyPage } from './buy';
 import './index.css';
 
 // WhatsApp only, the number on imac.design.
@@ -76,4 +77,5 @@ export function ShopPage({ slug }: { slug: string }) {
 }
 
 const root = document.getElementById('root');
-if (root) createRoot(root).render(<ShopPage slug={decodeURIComponent(window.location.pathname.split('/')[2] || '')} />);
+const path = window.location.pathname;
+if (root) createRoot(root).render(path.startsWith('/buy') ? <BuyPage /> : <ShopPage slug={decodeURIComponent(path.split('/')[2] || '')} />);

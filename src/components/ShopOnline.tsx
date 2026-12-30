@@ -107,6 +107,14 @@ export default function ShopOnline({ products, formatCurrency, notify, logo, ope
         </span>
         <Toggle on={page.on} label="Shop page" onClick={() => void save({ on: !page.on })} />
       </div>
+      {page.on && page.buyOpen && (
+        <div className="flex items-center gap-3">
+          <span className="flex-1 text-base font-bold text-white">Also show on BOSS Buy
+            <span className="block text-xs font-normal text-zinc-500">{page.buy ? <a className="underline" href="/buy" target="_blank" rel="noreferrer">People searching can find these products</a> : 'Only people with your link see them'}</span>
+          </span>
+          <Toggle on={!!page.buy} label="Show on BOSS Buy" onClick={() => void save({ buy: !page.buy })} />
+        </div>
+      )}
       {page.on && link && (
         <>
           <a href={link} target="_blank" rel="noreferrer" className="block text-sm text-gold-brand underline break-all">{link}</a>

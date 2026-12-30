@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { confirmDialog } from './Dialog';
 import { formatDate, formatDateTime } from '../utils/dates';
+import AdminListings from './AdminListings';
 
 export interface AdminShop {
   id: string;
@@ -995,7 +996,7 @@ const AdminConsole: React.FC = () => {
   });
   const [draftToken, setDraftToken] = useState(token);
   const [openShop, setOpenShop] = useState<string | null>(null);
-  const [tab, setTab] = useState<'shops' | 'console' | 'marketers' | 'billing'>('shops');
+  const [tab, setTab] = useState<'shops' | 'console' | 'marketers' | 'billing' | 'buy'>('shops');
   const { shops, loading: shopsLoading, error: shopsError, reload: reloadShops } = useAdminShops(token);
   const { stats, loading: statsLoading, error: statsError, reload: reloadStats } = useAdminStats(token);
   const reload = () => { reloadShops(); reloadStats(); };
@@ -1052,10 +1053,10 @@ const AdminConsole: React.FC = () => {
           </div>
         </div>
         <div className="max-w-3xl mx-auto px-4 pb-3 flex gap-2">
-          {(['shops', 'console', 'marketers', 'billing'] as const).map(t => (
+          {(['shops', 'console', 'marketers', 'billing', 'buy'] as const).map(t => (
             <button key={t} onClick={() => setTab(t)}
               className={`flex-1 h-10 rounded-xl text-[11px] font-black uppercase tracking-wider cursor-pointer border transition-all ${tab === t ? 'bg-gold-brand text-black border-gold-brand' : 'bg-white/5 text-zinc-400 border-white/5 hover:text-white'}`}>
-              {t === 'shops' ? 'Shops' : t === 'console' ? 'Shop console' : t === 'marketers' ? 'Marketers' : 'Billing'}
+              {t === 'shops' ? 'Shops' : t === 'console' ? 'Shop console' : t === 'marketers' ? 'Marketers' : t === 'billing' ? 'Billing' : 'Buy'}
             </button>
           ))}
         </div>
@@ -1108,6 +1109,8 @@ const AdminConsole: React.FC = () => {
               <ShopConsole token={token} />
             </>
           )}
+
+          {tab === 'buy' && <AdminListings token={token} />}
 
           {tab === 'marketers' && <Marketers token={token} />}
 

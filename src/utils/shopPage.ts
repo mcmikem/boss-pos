@@ -3,7 +3,7 @@ export interface PublicShop {
   name: string; phone: string; call: boolean; place: string; logo: string;
   opens: string; closes: string; products: PublicProduct[];
 }
-export interface ShopPageState { on: boolean; slug: string; phone: string; place: string; call: boolean; items: string[] }
+export interface ShopPageState { buy?: boolean; buyOpen?: boolean; on: boolean; slug: string; phone: string; place: string; call: boolean; items: string[] }
 
 /** 0772…, +256772… and 256772… all become the form wa.me wants. */
 export function shopWhatsApp(phone: string): string {

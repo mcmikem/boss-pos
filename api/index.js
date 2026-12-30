@@ -15,6 +15,7 @@ import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, valida
 import { calculateCloseTotals, normalizeExpenseCategories, categoryRenameViolation, normalizePaymentMethod, validateSettlementTransition, validateExpenseTransition, validateReference, scopeValues } from './operationsBusiness.js';
 import { PURCHASE_ORDER_STATUSES, RECEIVABLE_STATUSES, roundQuantity, expiryDateValue, normalizeOrderNumber, purchaseOrderTotals, receiptPlan, receiptSummary } from './procurementRules.js';
 import { registerShopPagePublic, registerShopPageOwner } from './shopPage.js';
+import { registerBuyPublic, registerBuyAdmin } from './listings.js';
 
 const app = express();
 app.use((req, res, next) => {
@@ -2003,7 +2004,7 @@ app.get('/uploads/:file', asHandler(async (req, res) => {
 }));
 
 // Buyers have no account, so these sit before the token check.
-registerShopPagePublic(app, {
+const shopItems = registerShopPagePublic(app, {
   sql, mainSql, asHandler,
   openShop: async (shopId, serve) => {
     if (!shopId) return serve(!signupEnabled());
@@ -2013,6 +2014,7 @@ registerShopPagePublic(app, {
     return runInShop(shopId, () => serve(true));
   },
 });
+registerBuyPublic(app, { mainSql, asHandler, clientIp, renderThumbnail, shopItems });
 
 // Everything after this point requires a valid token — writes AND reads.
 // /api/cron/* self-guard with CRON_SECRET, so they bypass the till-token check
@@ -8028,6 +8030,8 @@ function requireSuperAdmin(req, res, next) {
   if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(401).json({ error: 'Super admin authentication required' });
   next();
 }
+
+registerBuyAdmin(app, { mainSql, asHandler, requireSuperAdmin });
 
 // GET /api/admin/shops - list all shops with subscription status
 app.get('/api/admin/shops', requireSuperAdmin, asHandler(async (req, res) => {

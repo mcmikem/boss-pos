@@ -87,6 +87,10 @@
       "destination": "/shop.html"
     },
     {
+      "source": "/buy",
+      "destination": "/shop.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
