@@ -4192,6 +4192,48 @@ async function mayDeleteEntry(req, res, row, createdAt) {
   return false;
 }
 
+// Entries typed in under the wrong day. Manager only, all or nothing on the
+// closed-day rule: neither the old day nor the new one may be one already
+// reported.
+app.post('/api/entries/redate', requireManager, asHandler(async (req, res) => {
+  const kind = req.body?.kind;
+  const moves = Array.isArray(req.body?.moves) ? req.body.moves : [];
+  if (!['sales', 'expenses'].includes(kind) || !moves.length || moves.length > 500) {
+    return res.status(400).json({ error: 'Choose between 1 and 500 sales or expenses', code: 'INVALID_REDATE' });
+  }
+  const latest = Date.now() + 24 * 60 * 60 * 1000;
+  const wanted = new Map();
+  for (const m of moves) {
+    const at = new Date(m?.timestamp);
+    if (!m?.id || !Number.isFinite(at.getTime()) || at.getTime() > latest) {
+      return res.status(400).json({ error: 'The new date is missing or in the future', code: 'INVALID_DATE' });
+    }
+    wanted.set(String(m.id), at.toISOString());
+  }
+  const ids = [...wanted.keys()];
+  const rows = kind === 'sales'
+    ? await sql`SELECT id,timestamp,branch,efris_status FROM sales WHERE id = ANY(${ids})`
+    : await sql`SELECT id,timestamp,branch FROM expenses WHERE id = ANY(${ids})`;
+  if (rows.some((r) => r.efris_status && r.efris_status !== 'none')) {
+    return res.status(409).json({ error: 'A sale already sent to URA cannot change date', code: 'FISCALISED' });
+  }
+  const closed = await sql`SELECT branch, MAX(business_date) AS business_date FROM close_sessions WHERE status='closed' GROUP BY branch`;
+  const closedUpTo = new Map(closed.map((c) => [c.branch || '', c.business_date]));
+  for (const r of rows) {
+    const limit = closedUpTo.get(r.branch || '');
+    const touched = [sessionDateValue(r.timestamp), sessionDateValue(wanted.get(r.id))].sort()[0];
+    if (limit && touched < limit) {
+      return res.status(409).json({ error: `${limit} is closed. Reopen it to change entries from before it.`, code: 'SESSION_CLOSED' });
+    }
+  }
+  for (const r of rows) {
+    if (kind === 'sales') await sql`UPDATE sales SET timestamp=${wanted.get(r.id)} WHERE id=${r.id}`;
+    else await sql`UPDATE expenses SET timestamp=${wanted.get(r.id)} WHERE id=${r.id}`;
+  }
+  await audit('entries.redate', `${rows.length} ${kind} moved`, await requestActor(req), { kind, moved: rows.slice(0, 100).map((r) => ({ id: r.id, from: r.timestamp, to: wanted.get(r.id) })) }, req.id);
+  res.json({ success: true, moved: rows.map((r) => ({ id: r.id, timestamp: wanted.get(r.id) })) });
+}));
+
 app.delete('/api/expenses/:id', asHandler(async (req, res) => {
   const actor = await requestActor(req);
   const old = await sql`SELECT * FROM expenses WHERE id=${req.params.id}`;

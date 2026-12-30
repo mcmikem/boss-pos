@@ -7,7 +7,6 @@ export type FeatureKey =
   | 'quickCash'
   | 'briefing'
   | 'setupChecklist'
-  | 'closeWizard'
   | 'autoTools';
 
 export const FEATURES: { key: FeatureKey; label: string; hint: string }[] = [
@@ -15,7 +14,6 @@ export const FEATURES: { key: FeatureKey; label: string; hint: string }[] = [
   { key: 'quickCash', label: 'Quick cash keys', hint: 'Exact + bill shortcuts in the cart' },
   { key: 'briefing', label: 'Morning briefing', hint: 'Today at a glance on Sell' },
   { key: 'setupChecklist', label: 'Setup checklist', hint: 'Get-set-up card for new tills' },
-  { key: 'closeWizard', label: 'Close-day steps', hint: 'Tick-off ritual on the Close tab' },
   { key: 'autoTools', label: 'Auto trade tools', hint: 'Tailor/design screens appear with stock' },
 ];
 

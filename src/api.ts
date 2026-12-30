@@ -1504,6 +1504,11 @@ export type SaleCreateInput = Sale & { override?: boolean; allowOverCap?: boolea
 
 const createSaleWithStatus = (s: SaleCreateInput) => apiWrite<Sale>('/api/sales', { method: 'POST', body: JSON.stringify(s) });
 
+export const redateApi = {
+  move: (kind: 'sales' | 'expenses', moves: { id: string; timestamp: string }[]) =>
+    api<{ success: boolean; moved: { id: string; timestamp: string }[] }>('/api/entries/redate', { method: 'POST', body: JSON.stringify({ kind, moves }) }),
+};
+
 export const saleApi = {
   list: (params: SaleListParams = {}) => {
     const qs = new URLSearchParams();

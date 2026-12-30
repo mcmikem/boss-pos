@@ -101,6 +101,7 @@ function SignIn({ month }: { month?: number }) {
         <p className="text-sm text-zinc-400 text-center">
           {say('Free for 7 days', 'Bwereere ennaku 7')}
           {month ? say(`, then ${ugx(month)} a month`, `, oluvannyuma ${ugx(month)} buli mwezi`) : ''}
+          {month && month < 20000 ? say(' (price for the first 25 shops)', ' (bbeeyi y’amaduuka 25 agasooka)') : ''}
         </p>
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           {BUSINESSES.map(([value, icon, en, luganda]) => (

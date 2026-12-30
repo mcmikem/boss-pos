@@ -10,6 +10,7 @@ import { t } from '../utils/i18n';
 import { supplierDrift, moneyOutByCategory, tenderByCategory, drawerExpensesByCategory, withGeneralSpend, getOpeningCapital, computeDayCash, type DayCashInput } from '../utils/cashflow';
 import { applySupplierPricesToRecipes } from '../utils/recipe';
 import CreditsLedger from './CreditsLedger';
+import type { DebtPaymentMethod } from '../utils/creditSales';
 import Customers from './Customers';
 import type { CustomerProfile } from '../utils/customers';
 import ExpenseDetailModal from './ExpenseDetailModal';
@@ -25,6 +26,10 @@ import { LABELS, MoneyHero } from './Design';
 import SalesLedger from './SalesLedger';
 
 interface AnalyticsProps {
+  onFixMany?: () => void;
+  onAddCreditEat?: (e: CreditEat) => void | boolean | Promise<void | boolean>;
+  creditBookName?: string;
+  debtAreas?: string[];
   sales: Sale[];
   expenses: Expense[];
   products: Product[];
@@ -48,7 +53,7 @@ interface AnalyticsProps {
   onDeleteSupplier: (supplierId: string) => void | boolean | Promise<void | boolean>;
   onPayCredit: (saleId: string, amount: number) => void;
   creditEats?: CreditEat[];
-  onPayCreditEat?: (id: string, amount: number) => void | boolean | Promise<void | boolean>;
+  onPayCreditEat?: (id: string, amount: number, method?: DebtPaymentMethod) => void | boolean | Promise<void | boolean>;
   phoneFor?: (name: string) => string | undefined;
   momoTransfers?: MomoTransfer[];
   customers?: CustomerProfile[];
@@ -86,6 +91,9 @@ export default function Analytics({
   onPayCredit,
   creditEats = [],
   onPayCreditEat,
+  onAddCreditEat,
+  creditBookName = 'Credit book',
+  debtAreas = [],
   phoneFor,
   momoTransfers = [],
   customers = [],
@@ -102,6 +110,7 @@ export default function Analytics({
   onVoidSale,
   settings,
   isManager = false,
+  onFixMany,
   onSalesChanged,
   eodCapital = {},
 }: AnalyticsProps) {
@@ -732,6 +741,12 @@ const colorsMap: { [key: string]: string } = {
               Export CSV
             </button>
           )}
+          {onFixMany && !showSuppliers && (
+            <button onClick={onFixMany}
+              className="px-4 min-h-[44px] inline-flex items-center justify-center bg-zinc-900 border border-zinc-800 hover:border-gold-brand text-zinc-300 rounded-xl text-xs font-black uppercase tracking-widest cursor-pointer">
+              Fix many
+            </button>
+          )}
           <button onClick={() => setShowSuppliers(!showSuppliers)}
             className="px-4 min-h-[44px] inline-flex items-center justify-center bg-zinc-900 border border-zinc-800 hover:border-gold-brand text-gold-brand rounded-xl text-xs font-black uppercase tracking-widest transition-all cursor-pointer">
             {showSuppliers ? '← Back to Sales' : 'View Suppliers →'}
@@ -906,6 +921,9 @@ const colorsMap: { [key: string]: string } = {
               creditPayments={creditPayments}
               creditEats={creditEats}
               onPayCreditEat={onPayCreditEat}
+              onAddCreditEat={onAddCreditEat}
+              title={creditBookName}
+              areas={debtAreas}
               formatCurrency={formatCurrency}
               onPayCredit={onPayCredit}
               triggerToast={triggerToast}

@@ -101,7 +101,7 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
           <p className="text-lg font-black text-rose-400">{formatCurrency(Math.abs(closedDifference))} {closedDifference < 0 ? 'missing' : 'extra'}</p>
         )}
         {onShare && <button onClick={onShare} className="w-full h-14 rounded-2xl bg-emerald-500 text-black text-base font-black">Send to owner on WhatsApp</button>}
-        <button onClick={onDetails} className="w-full h-11 text-sm font-bold text-zinc-400">Details</button>
+        <button onClick={onDetails} className="w-full h-11 text-sm font-bold text-zinc-400">Money summary</button>
         <button onClick={onReopen} className="w-full h-11 text-sm font-bold text-zinc-500">Open the day again</button>
       </div>
     );
@@ -208,7 +208,6 @@ export default function SimpleClose({ soldToday, onPhone, shouldHave, blind, pla
         <div className="space-y-3 min-w-0 md:col-start-1">
           {jobButtons}
           {onShare && <button onClick={onShare} className="w-full h-11 text-sm font-bold text-emerald-400">Send to owner on WhatsApp</button>}
-          <button onClick={onDetails} className="w-full h-11 text-sm font-bold text-zinc-400">All details</button>
         </div>
           </div>
     </div>

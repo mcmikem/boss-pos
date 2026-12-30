@@ -9,6 +9,8 @@ import { pushNotice } from '../utils/notifications';
 import { MoneyHero, MoneyStat } from './Design';
 
 interface ExpensesProps {
+  /** Managers only: change the date of, or delete, many entries at once. */
+  onFixMany?: () => void;
   expenses: Expense[];
   expenseCategories: string[];
   products: Product[];
@@ -48,7 +50,7 @@ export default function Expenses({
   onAddExpense, onDeleteExpense,
   onAddExpenseCategory, onUpdateExpenseCategory, onDeleteExpenseCategory,
   onUpdateProduct,
-  formatCurrency, triggerToast, lang,
+  formatCurrency, triggerToast, lang, onFixMany,
 }: ExpensesProps) {
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('all');
   const [showQuickExpense, setShowQuickExpense] = useState(false);
@@ -173,7 +175,7 @@ export default function Expenses({
           </div>
           <div>
             <h2 className="text-lg font-black text-white uppercase tracking-tight font-display">{t(lang, 'expenses')}</h2>
-            <p className="text-xs text-zinc-500 font-bold">{timeRange.label} • {filteredExpenses.length} entries</p>
+            <p className="text-xs text-zinc-500 font-bold">{timeRange.label} • {filteredExpenses.length} {filteredExpenses.length === 1 ? 'entry' : 'entries'}</p>
           </div>
         </div>
         <button onClick={() => setShowQuickExpense(true)}
@@ -283,6 +285,12 @@ export default function Expenses({
             <button onClick={() => setCategoryFilter(null)}
               className="text-[10px] font-black uppercase text-gold-brand hover:text-gold-light cursor-pointer shrink-0 ml-2">
               Clear {categoryFilter} ✕
+            </button>
+          )}
+          {onFixMany && (
+            <button onClick={onFixMany}
+              className="shrink-0 ml-2 h-11 px-3 bg-zinc-900 border border-zinc-800 text-zinc-300 font-black uppercase tracking-wider rounded-xl text-xs whitespace-nowrap hover:border-gold-brand/40 cursor-pointer">
+              Fix many
             </button>
           )}
         </div>

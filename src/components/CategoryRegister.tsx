@@ -11,7 +11,9 @@ import type { CreditEat, CreditPayment, ProductionRegister, WastageLog, Product,
 import { localDayKey, localMonthKey, todayLocalKey, middayStamp, shiftDayKey, formatTime, formatDate } from '../utils/dates';
 import { daysOverdue, ageingBucket } from '../utils/creditAge';
 import { openCreditSales, type DebtPaymentMethod } from '../utils/creditSales';
-import { DebtMethodPicker } from './CreditsLedger';
+import { DebtMethodPicker } from './DebtMethodPicker';
+import DebtsSheet from './DebtsSheet';
+import { capFor, saveCap } from '../utils/debts';
 import { isDailyMakeCategory, CATEGORY_WORKFLOW_HINT } from '../utils/dailyMake';
 import {
   computeDayCash, getOpeningCapital, getClosingCapital, setClosingCapital,
@@ -41,6 +43,8 @@ type CapitalSaveResult =
 interface CategoryRegisterProps {
   phoneFor?: (name: string) => string | undefined;
   segments: string[];
+  /** Whether this person can open Sales, where debts live. */
+  salesOpen?: boolean;
   products: Product[];
   sales: Sale[];
   expenses?: Expense[];
@@ -206,7 +210,7 @@ function CloseSection({ show = true, id, icon: Icon, title, hint, open, onToggle
           className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer active:opacity-70 transition-opacity">
           <Icon className="w-4 h-4 text-gold-brand shrink-0" />
           <span className="flex-1 min-w-0">
-            <span className="block text-xs font-black text-white uppercase tracking-widest truncate">{title}</span>
+            <span className="block text-xs font-black text-white uppercase tracking-widest">{title}</span>
             <span className="block text-[10px] text-zinc-500 font-bold truncate">{hint}</span>
           </span>
           <ChevronDown className={`w-4 h-4 text-zinc-500 transition-transform shrink-0 ${open ? 'rotate-180' : ''}`} />
@@ -242,7 +246,7 @@ function useArmedDelete(timeoutMs = 4000) {
 export default function CategoryRegister({
   segments, products, sales, expenses = [], creditEats, creditPayments = [], productionRegisters, wastageLogs,
   momoTransfers,
-  onAddCreditEat, onPayCreditEat, onPayCredit, phoneFor,
+  salesOpen = true, onAddCreditEat, onPayCreditEat, onPayCredit, phoneFor,
   onAddWastage, onDeleteWastage, onAddMomoTransfer, onDeleteMomoTransfer,
   canManageMoneyOut = true, cashierHandover = false, onRequestManagerSignIn, moneyOutBlocked = false, closeSummaryError = '',
   closeOn = closeOptions(undefined, undefined), staffName, shopName, eodCapital, onSetEodCapital, formatCurrency, triggerToast, onBack, lang,
@@ -300,7 +304,11 @@ export default function CategoryRegister({
   // shared till never loses the evening's progress.
   const [, setBump] = useState(0);
   const bump = () => setBump(b => b + 1);
+  // Which single job the screen is showing (see openDetails).
+  const [focusSection, setFocusSection] = useState('');
   const scrollToSection = (id: string) => {
+    // On a one-job screen, a jump moves the screen to that job.
+    setFocusSection(now => (now && now !== id ? id : now));
     // Checklist jumps also unfold the target — a closed card would look dead.
     const key = id === 'close-balance' ? 'balance' : id === 'close-losses' ? 'losses' : id === 'close-money' ? 'money' : id === 'close-glance' ? 'glance' : null;
     if (key) {
@@ -356,16 +364,6 @@ export default function CategoryRegister({
 
   // Per-customer credit caps (per device): warn/block before the book grows.
   // Stored as {lowercasedName: cap}; empty = unlimited.
-  const readCaps = (): Record<string, number> => {
-    try {
-      const raw = JSON.parse(localStorage.getItem('boss_pos_credit_caps') || '{}');
-      return (raw && typeof raw === 'object') ? raw as Record<string, number> : {};
-    } catch { return {}; }
-  };
-  const capFor = (name: string): number => {
-    const v = readCaps()[name.trim().toLowerCase()];
-    return typeof v === 'number' && v > 0 ? v : 0;
-  };
   const owesFor = (name: string): number => {
     const n = name.trim().toLowerCase();
     if (!n) return 0;
@@ -730,10 +728,8 @@ export default function CategoryRegister({
     const newTotal = Math.round(qty * unitPrice);
     // CapGate: save/refresh this customer's cap, then block-or-override.
     const capTyped = Math.max(0, Math.round(parseFloat(creditCap) || 0));
-    const caps = readCaps();
     if (capTyped > 0) {
-      caps[name.toLowerCase()] = capTyped;
-      try { localStorage.setItem('boss_pos_credit_caps', JSON.stringify(caps)); } catch {}
+      saveCap(name, capTyped);
     }
     const cap = capTyped > 0 ? capTyped : capFor(name);
     const alreadyOwes = owesFor(name);
@@ -1409,9 +1405,14 @@ export default function CategoryRegister({
     setFinishing(true);
     return true;
   };
+  // A job button shows just its own section, not the whole long page.
+  const [showDebts, setShowDebts] = useState(false);
   const openDetails = (section: string) => {
+    setFocusSection(section);
     setShowDetails(true);
-    setTimeout(() => scrollToSection(section), 250);
+    if (section === 'close-plan') setSecOpen(prev => ({ ...prev, plan: true }));
+    if (section === 'close-summary') setSecOpen(prev => ({ ...prev, glance: true }));
+    setTimeout(() => scrollToSection(section), 50);
   };
 
   if (!showDetails) {
@@ -1431,26 +1432,38 @@ export default function CategoryRegister({
         places={places} ownerName={ownerName || ''}
         managers={(staff || []).filter((p) => p.role === 'manager' && p.active !== false && p.name !== staffName)}
         blind={blind} closedAt={dayClosedAt}
-        formatCurrency={formatCurrency} onFinish={finishSimple} onDetails={() => setShowDetails(true)}
+        formatCurrency={formatCurrency} onFinish={finishSimple} onDetails={() => openDetails('close-summary')}
         jobs={[
           ...(closeOn.losses ? [{ label: 'Leftovers & spoilt', open: () => openDetails('close-losses') }] : []),
-          ...(closeOn.stock ? [{ label: 'Check stock', open: () => openDetails('close-balance') }] : []),
+          ...(closeOn.stock && showProduction ? [{ label: 'Check stock', open: () => openDetails('close-balance') }] : []),
           ...(closeOn.plan ? [{ label: 'Plan tomorrow', open: () => openDetails('close-plan') }] : []),
-          ...(closeOn.credit ? [{ label: 'Debts', open: () => openDetails('close-credit') }] : []),
+          ...(closeOn.credit && !salesOpen ? [{ label: 'Debts', open: () => setShowDebts(true) }] : []),
           { label: 'Money moved', open: () => openDetails('close-money') },
+          { label: 'Money summary', open: () => openDetails('close-summary') },
           ...(onPrintClose ? [{ label: 'Print', open: () => onPrintClose(simpleArea || undefined) }] : []),
         ]}
         onShare={summarySentId ? () => void shareSentSummary() : notifyOwner && onSendClose ? () => onSendClose(simpleArea || undefined) : undefined}
         onReopen={() => void reopenDay()}>
         <CloseDayFloor sales={sales} dayKey={todayKey} branch={branch} fmt={fmt} />
+        {showDebts && (
+          <DebtsSheet
+            title={creditBookName} hideTotal={blind} formatCurrency={fmt} phoneFor={phoneFor} triggerToast={triggerToast}
+            sales={sales} creditPayments={creditPayments} creditEats={creditEats}
+            onAddCreditEat={onAddCreditEat} onPayCreditEat={onPayCreditEat} onPayCredit={onPayCredit}
+            areas={segments} area={simpleArea || selected} onClose={() => setShowDebts(false)}
+          />
+        )}
       </SimpleClose>
     );
   }
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      <div className="flex flex-wrap gap-2">
-        <button onClick={() => setShowDetails(false)} className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">← Simple close</button>
+    <div id="close-details" className="space-y-6 max-w-5xl mx-auto">
+      {focusSection && (
+        <style>{`#close-details > :not(#${focusSection}):not([data-keep]):not(.fixed):not(style)${focusSection === 'close-summary' ? ':not(#close-glance)' : ''} { display: none; }`}</style>
+      )}
+      <div data-keep className="flex flex-wrap gap-2">
+        <button onClick={() => { setShowDetails(false); setFocusSection(''); }} className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">← Back</button>
         {onBack && (
           <button onClick={onBack} aria-label="Back to reports" className="h-10 px-4 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer flex items-center gap-1.5">
             <ArrowRightLeft className="w-4 h-4" aria-hidden="true" /> Reports
@@ -1479,7 +1492,7 @@ export default function CategoryRegister({
         const shown = active.length === 0 ? ordered : showIdleAreas ? [...active, ...idle] : ordered.filter(cat => active.includes(cat) || cat === selected);
         const hidden = ordered.length - shown.length;
         return (
-          <div>
+          <div data-keep>
             <p className="text-[11px] font-black text-zinc-400 uppercase tracking-widest mb-2">Part of the business</p>
             <div className="flex flex-wrap gap-2">
               {shown.map(cat => {
@@ -1664,7 +1677,7 @@ export default function CategoryRegister({
           </div>
         );
         return (
-          <section className={`rounded-2xl border p-4 space-y-3 ${shell}`} aria-label="Today's money, reconciled">
+          <section className={`rounded-2xl border p-4 space-y-3 ${shell}`} id="close-summary" aria-label="Today's money, reconciled">
             <Row label="Expected in drawer" value={fmt(expected)} hero />
             <Row
                 label="Not yet assigned"
@@ -2784,13 +2797,11 @@ export default function CategoryRegister({
         <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-4" role="dialog" aria-label="How to close the day">
           <div className="absolute inset-0 bg-black/70" onClick={() => setShowCloseHelp(false)} />
           <div className="relative bg-[#141414] border border-gold-brand/40 rounded-3xl p-5 max-w-md w-full shadow-2xl animate-tour-card-in">
-            <h3 className="text-sm font-black text-white uppercase tracking-wider">Closing in 5 moves</h3>
+            <h3 className="text-sm font-black text-white uppercase tracking-wider">How to close</h3>
             <ol className="mt-3 space-y-2 text-xs text-zinc-300 font-bold leading-relaxed">
-              <li><span className="text-gold-brand font-black">1 · Count.</span> Count the cash in the drawer, type it. Count blind — never type what the till expects.</li>
-              <li><span className="text-gold-brand font-black">2 · Food.</span> Leftover carries itself to tomorrow. Only spoiled food gets logged, as expired.</li>
-              <li><span className="text-gold-brand font-black">3 · Losses.</span> Log what was lost or carried, nothing else.</li>
-              <li><span className="text-gold-brand font-black">4 · Move.</span> Record every shilling: float, cash, owner, bank. Keep tomorrow's opening.</li>
-              <li><span className="text-gold-brand font-black">5 · Done.</span> Send tonight's books to the owner on WhatsApp.</li>
+              <li><span className="text-gold-brand font-black">1 · Count</span> the cash in the drawer and type it.</li>
+              <li><span className="text-gold-brand font-black">2 · Say</span> how much stays for tomorrow, and where the rest goes.</li>
+              <li><span className="text-gold-brand font-black">3 · Finish day,</span> then send it to the owner.</li>
             </ol>
             <button onClick={() => setShowCloseHelp(false)}
               className="mt-4 w-full h-11 bg-gold-brand text-black rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer active:scale-95 transition-all">

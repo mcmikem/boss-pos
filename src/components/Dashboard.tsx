@@ -305,18 +305,18 @@ export default function Dashboard({
         <button
           type="button"
           onClick={() => onNavigate('sales')}
-          aria-label={`Credit given ${formatCurrency(creditIssued)}. To collect from customers. Go to sell screen.`}
+          aria-label={`Given on credit today ${formatCurrency(creditIssued)}. Go to sell screen.`}
           className="boss-card border-t-4 border-t-blue-500 p-4 flex flex-col justify-between min-h-36 min-w-0 w-full text-left cursor-pointer active:scale-98 transition-all hover:border-blue-500/30 group focus-visible:outline-2 focus-visible:outline-gold-brand"
           id="kpi-credit-book"
         >
           <div className="flex justify-between items-start gap-2">
-            <span className="text-xs font-bold text-blue-400 bg-blue-950/40 px-2 py-1 border border-blue-800/30 rounded-lg uppercase tracking-wide leading-tight">Credit Given</span>
+            <span className="text-xs font-bold text-blue-400 bg-blue-950/40 px-2 py-1 border border-blue-800/30 rounded-lg uppercase tracking-wide leading-tight">Credit Today</span>
             <BookOpen className="w-5 h-5 text-blue-400 shrink-0" />
           </div>
           <div className="mt-2 min-w-0">
             {settings.language === 'luganda' && <p className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Amabanja</p>}
             <p className="text-lg sm:text-xl font-black text-white font-display truncate tabular-nums" title={formatCurrency(creditIssued)}>{formatCurrency(creditIssued)}</p>
-            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">To collect from customers</p>
+            <p className="text-xs text-zinc-400 mt-1 uppercase tracking-wide group-hover:text-zinc-300 leading-snug">Given on credit today</p>
           </div>
         </button>
 

@@ -1,4 +1,6 @@
 import { useState, useEffect, Suspense, useRef, useMemo, useCallback } from 'react';
+import BulkFixModal, { type BulkKind } from './components/BulkFixModal';
+import { moveToDay } from './utils/redate';
 import { menuModeFor } from './utils/menuMode';
 import { lazyRetry } from './utils/lazyRetry';
 import FirstSaleTour from './components/FirstSaleTour';
@@ -14,7 +16,7 @@ import { Globe,
 import type { ComponentType } from 'react';
 import { Store, Users, Database, ChevronDown } from 'lucide-react';
 import { Product, Sale, Expense, Supplier, SupplierPrice, StaffMember, SaleItem, AppTheme, StoreSettings, CreditPayment, CreditEat, ProductionRegister, WastageLog, MomoTransfer, EfrisConfig, SaleSaveResult } from './types';
-import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, getStaffToken, peekOutbox, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, type BootData, type HandoverSummary, type CloseSummary, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus, type ReconcileResult } from './api';
+import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, getStaffToken, peekOutbox, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, redateApi, type BootData, type HandoverSummary, type CloseSummary, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus, type ReconcileResult } from './api';
 import { logOutOfShop } from './components/AccountGate';
 import { shopId } from './utils/shopAccount';
 import { enrichProductsWithIcons } from './data/icons';
@@ -531,6 +533,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     return () => window.removeEventListener('keydown', onKey);
   }, [showMore]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [bulkKind, setBulkKind] = useState<BulkKind | null>(null);
   // Settings accordion: which door is open sticks per device (default Shop).
   const [settingsSection, setSettingsSection] = useState<string>(() => {
     try { return localStorage.getItem('boss_pos_settings_section') || ''; } catch { return ''; }
@@ -2927,6 +2930,45 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     }
   };
 
+  // Many entries at once, for a batch typed in under the wrong day.
+  const handleBulkMove = async (kind: BulkKind, ids: string[], day: string): Promise<boolean> => {
+    if (!(await requirePin('Manager sign-in needed to change dates:', true))) return false;
+    const list: { id: string; timestamp: string }[] = kind === 'sales' ? sales : expenses;
+    const moves = list.filter(x => ids.includes(x.id)).map(x => ({ id: x.id, timestamp: moveToDay(x.timestamp, day) }));
+    if (!(await confirmDialog({ title: 'Change date', message: `Move ${moves.length} ${kind === 'sales' ? 'sale(s)' : 'expense(s)'} to ${day.split('-').reverse().join('/')}? Reports for both days will change.`, confirmLabel: 'Move' }))) return false;
+    try {
+      const { moved } = await redateApi.move(kind, moves);
+      const at = new Map(moved.map(m => [m.id, m.timestamp]));
+      const apply = <T extends { id: string; timestamp: string }>(rows: T[]) => rows.map(r => at.has(r.id) ? { ...r, timestamp: at.get(r.id)! } : r);
+      if (kind === 'sales') setSales(apply); else setExpenses(apply);
+      triggerToast(`${moved.length} moved`, 'success');
+      return true;
+    } catch (err) {
+      triggerToast(err instanceof Error && err.message ? err.message : 'Dates not changed', 'error');
+      return false;
+    }
+  };
+
+  const handleBulkDelete = async (kind: BulkKind, ids: string[]): Promise<boolean> => {
+    if (!(await requirePin('Manager sign-in needed to delete:', true))) return false;
+    const what = kind === 'sales' ? 'sale(s)? The items go back into stock.' : 'expense(s)?';
+    if (!(await confirmDialog({ title: 'Delete for good', message: `Delete ${ids.length} ${what} This cannot be undone.`, confirmLabel: `Delete ${ids.length}`, danger: true }))) return false;
+    let done = 0;
+    let why = '';
+    for (const id of ids) {
+      try {
+        if (kind === 'sales') { await saleApi.remove(id); addDeletedSale(id); } else { await expenseApi.remove(id); addDeletedExpense(id); }
+        done += 1;
+        if (kind === 'sales') setSales(prev => prev.filter(s => s.id !== id)); else setExpenses(prev => prev.filter(e => e.id !== id));
+      } catch (err) {
+        why = err instanceof Error ? err.message : '';
+      }
+    }
+    if (kind === 'sales') fetchAllData().catch(() => {});
+    triggerToast(done === ids.length ? `${done} deleted` : `${done} of ${ids.length} deleted. ${why}`.slice(0, 140), done === ids.length ? 'success' : 'error');
+    return true;
+  };
+
   const handleAddExpenseCategory = (name: string): boolean => {
     setExpenseCategories(prev => prev.includes(name) ? prev : [...prev, name]);
     return settingsPersistToServer;
@@ -3731,6 +3773,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             expenses={expenses} expenseCategories={expenseCategories}
             products={products}
             onAddExpense={handleAddExpense} onDeleteExpense={handleDeleteExpense}
+            onFixMany={isManager ? () => setBulkKind('expenses') : undefined}
             onAddExpenseCategory={handleAddExpenseCategory}
             onUpdateExpenseCategory={handleUpdateExpenseCategory}
             onDeleteExpenseCategory={handleDeleteExpenseCategory}
@@ -3749,6 +3792,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             phoneFor={phoneFor}
             closeOn={closeOn}
             segments={registersSegments}
+            salesOpen={tabOpen('analytics')}
             products={products}
             sales={sales}
             expenses={expenses}
@@ -3805,6 +3849,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           <ErrorBoundary key="analytics">
           <Suspense fallback={<div className="flex items-center justify-center min-h-[50vh]"><div className="w-8 h-8 border-2 border-gold-brand border-t-transparent rounded-full animate-spin" /></div>}>
           <Analytics 
+            onFixMany={isManager ? () => setBulkKind('sales') : undefined}
             phoneFor={phoneFor}
             sales={sales} expenses={expenses} products={products}
             suppliers={suppliers} supplierPrices={supplierPrices}
@@ -3812,6 +3857,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             eodCapital={settings.eodCapital}
             creditEats={creditEats}
             onPayCreditEat={handlePayCreditEat}
+            onAddCreditEat={handleAddCreditEat}
+            creditBookName={settings.creditBookName || 'Credit book'}
+            debtAreas={registersSegments}
             momoTransfers={momoTransfers}
             customers={customers}
             onSaveCustomer={handleSaveCustomer}
@@ -4275,6 +4323,20 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             </div>
           </div>
         </div>
+      )}
+
+      {bulkKind && (
+        <BulkFixModal
+          startKind={bulkKind}
+          formatCurrency={formatCurrency}
+          onMove={handleBulkMove}
+          onDelete={handleBulkDelete}
+          onClose={() => setBulkKind(null)}
+          rows={{
+            sales: sales.filter(s => !s.voided && !s.refunded).map(s => ({ id: s.id, timestamp: s.timestamp, amount: s.total, by: s.staffName || '', label: s.items.map(i => `${i.productName} ×${i.qty}`).join(', ') || s.orderNumber })),
+            expenses: expenses.map(e => ({ id: e.id, timestamp: e.timestamp, amount: e.amount, by: e.staffName || '', label: e.description })),
+          }}
+        />
       )}
 
       {welcoming && authState === 'ready' && (
@@ -5082,7 +5144,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   className={`w-full h-11 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer border ${settings.closeNotifyOwner !== false ? 'bg-gold-brand/15 border-gold-brand/50 text-gold-brand' : 'bg-[#0A0A0A] border-white/5 text-zinc-500 hover:text-zinc-300'}`}>
                   {settings.closeNotifyOwner !== false ? 'WhatsApp owner after close: On' : 'WhatsApp owner after close: Off'}
                 </button>
-                <p className="text-[10px] text-zinc-600">Blind = count blind so figures can't be cooked to match. Needs the owner number below (Data section) for the WhatsApp handoff.</p>
+                <p className="text-[10px] text-zinc-600">Blind = count blind so figures can't be cooked to match. Needs the owner number (Money) for the WhatsApp message.</p>
               </div>
               <div className="border-t border-white/5 pt-3 space-y-2">
                 <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider flex items-center gap-1 flex-wrap">
@@ -5270,7 +5332,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                         </button>
                       </>
                     )}
-                    <p className="text-[10px] text-zinc-600 leading-relaxed">Sandbox rehearses the full flow with simulated URA responses — no credentials needed. Live mode needs URA device approval for this shop's TIN (1–2 days) and goods registered in EFRIS with matching codes. Fiscal filing never blocks a sale: failures queue as failed for retry.</p>
+                    <p className="text-[10px] text-zinc-600 leading-relaxed">Practice needs nothing. Live needs URA's approval for this shop's TIN (1–2 days). A sale is never held up: if URA cannot be reached it is sent later.</p>
                   </>
                 ) : (
                   <p className="text-[10px] text-zinc-600">Loading EFRIS settings…</p>
@@ -5326,7 +5388,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                     </button>
                   );
                 })}
-                <p className="text-[10px] text-zinc-600">Blind close (Shop hours section) hides every total on Close day.</p>
+                <p className="text-[10px] text-zinc-600">Blind close (under Staff) hides every total on Close day.</p>
               </div>
                 <div className="space-y-1 pt-2 mt-1 border-t border-white/5">
                   <label className="text-xs text-zinc-400 font-bold uppercase tracking-wider flex items-center gap-1 flex-wrap">Cashier hand-overs <ScopeChip scope="shop" /> <SettingHelp label="Cashier hand-overs" text="For shops with no manager in the building. Lets a cashier record that cash was handed to a NAMED manager, who confirms receipt on their own phone. It is a claim, not a movement: the cashier cannot move money to the owner, float or a bank, and cannot delete a claim." /></label>

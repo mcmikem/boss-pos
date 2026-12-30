@@ -669,14 +669,13 @@ test('a phone-only change is labelled as one', () => {
 });
 
 test('a refused credit payment in the ledger does not announce itself as recorded', () => {
-  const ledger = read('src/components/CreditsLedger.tsx');
-  const pay = ledger.match(/const handleRecordPayment = async \(\) => \{[\s\S]*?\n  \};/)?.[0] || '';
-  assert.match(pay, /const written = await onPayCreditEat\(record\.refId, amtNum, paymentMethod\)/);
-  assert.match(pay, /const written = await onPayCredit\(record\.refId, amtNum, paymentMethod\)/);
-  // The amount the cashier typed may only be cleared once it is on the server.
-  assert.ok(pay.indexOf('if (written === false) return;') < pay.indexOf("setPaymentAmount('')"),
+  const sheet = read('src/components/DebtsSheet.tsx');
+  const pay = sheet.match(/const pay = \(debts[\s\S]*?\n  \}\);/)?.[0] || '';
+  assert.match(pay, /await onPayCreditEat\(debt\.id, share\.amount, method\)/);
+  assert.match(pay, /await onPayCredit\(debt\.id, share\.amount, method\)/);
+  // The amount the cashier typed stays on screen until the server has it.
+  assert.ok(pay.indexOf('if (written === false) return;') < pay.indexOf("setOpen('')"),
     'a refused payment must keep its amount on screen');
-  assert.match(ledger, /onPayCreditEat\?: \(id: string, amount: number, method\?: DebtPaymentMethod\) => void \| boolean/);
 });
 
 test('inventory and supplier writes wait for the server', () => {
@@ -1811,11 +1810,10 @@ test('a refund puts back every line, not just the first', () => {
 });
 
 test('an eager tap cannot collect or save twice', () => {
-  const ledger = read('src/components/CreditsLedger.tsx');
-  assert.match(ledger, /if \(!paymentKey \|\| collecting\) return;/);
-  assert.match(ledger, /disabled=\{collecting\}/);
-  assert.match(ledger, /finally \{/);
-  assert.match(ledger, /setCollecting\(false\);/);
+  const sheet = read('src/components/DebtsSheet.tsx');
+  assert.match(sheet, /if \(busy\) return;/);
+  assert.match(sheet, /disabled=\{busy/);
+  assert.match(sheet, /finally \{ setBusy\(false\); \}/);
   const inv = read('src/components/Inventory.tsx');
   // Three toasts for one save, and the slot is last-wins, so restocking read
   // "Removed 50 units" after she had added 50.
@@ -2165,7 +2163,7 @@ test('one payment says it once, and only the handler that knows the answer says 
   // The handler is the only place that can tell a queued write from a saved
   // one, so it is the only place allowed to announce a collection.
   assert.equal((app.match(/saved on this phone \\u2014 it will sync when you are back online/g) || []).length, 2);
-  for (const file of ['src/components/CreditsLedger.tsx', 'src/components/CategoryRegister.tsx']) {
+  for (const file of ['src/components/DebtsSheet.tsx', 'src/components/CategoryRegister.tsx']) {
     const src = read(file);
     assert.equal(/triggerToast\(`Payment recorded/.test(src), false, `${file} must not toast on top of the handler`);
   }

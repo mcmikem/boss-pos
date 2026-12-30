@@ -950,7 +950,7 @@ export function buildTheftFlags(args: {
         kind: 'unaccounted',
         severity: 'warn',
         title: `${cat}: ${ugx(amt)} still to assign`,
-        detail: `Expected ${ugx(r.expectedInDrawer)} in the drawer (opened ${ugx(r.openingCapital)}, cash sold ${ugx(r.cashSales)}, expenses ${ugx(r.drawerExpenses)}). Assigned ${ugx(r.assigned)} so far. Decide: keep ${ugx(amt)} for tomorrow, send it to the owner, or bank it.`,
+        detail: `The drawer should have ${ugx(r.expectedInDrawer)}. On Close, say what stays for tomorrow and what goes to the owner or bank.`,
       });
     } else if (r.status === 'over-moved') {
       flags.push({
