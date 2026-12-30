@@ -1,0 +1,86 @@
+// Pieces shared by BOSS Buy and the shop pages.
+import { createContext, useContext, type MouseEvent, type ReactNode } from 'react';
+import { Smartphone, Tv, Armchair, CookingPot, Shirt, Utensils, Bike, BookOpen, Wrench, Shapes, MapPin, type LucideIcon } from 'lucide-react';
+import { categoryOf, itemPath, money, posted, type BuyItem, type Lang } from './items';
+
+export const HELP = '256727790003'; // WhatsApp only, the number on imac.design.
+export const LangContext = createContext<{ lang: Lang; setLang: (lang: Lang) => void }>({ lang: 'en', setLang: () => {} });
+export function useSay() {
+  const { lang } = useContext(LangContext);
+  return (en: string, lu: string) => (lang === 'lu' ? lu : en);
+}
+export function savedLang(): Lang {
+  try { return localStorage.getItem('boss_buy_lang') === 'lu' ? 'lu' : 'en'; } catch { return 'en'; }
+}
+
+export const CATEGORIES: { id: string; en: string; lu: string; Icon: LucideIcon }[] = [
+  { id: 'phones', en: 'Phones', lu: 'Amasimu', Icon: Smartphone },
+  { id: 'electronics', en: 'TV, fridge', lu: 'TV, firiigi', Icon: Tv },
+  { id: 'furniture', en: 'Furniture', lu: 'Entebe', Icon: Armchair },
+  { id: 'home', en: 'For home', lu: 'Eby’awaka', Icon: CookingPot },
+  { id: 'clothes', en: 'Clothes', lu: 'Engoye', Icon: Shirt },
+  { id: 'food', en: 'Food', lu: 'Emmere', Icon: Utensils },
+  { id: 'cars', en: 'Car, boda', lu: 'Mmotoka', Icon: Bike },
+  { id: 'school', en: 'School', lu: 'Ssomero', Icon: BookOpen },
+  { id: 'services', en: 'Services', lu: 'Emirimu', Icon: Wrench },
+  { id: 'other', en: 'Others', lu: 'Ebirala', Icon: Shapes },
+];
+
+export function go(path: string) {
+  window.history.pushState(null, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  window.scrollTo(0, 0);
+}
+/** A real link that does not reload the page. */
+export function Go({ to, className, children, label }: { to: string; className?: string; children: ReactNode; label?: string }) {
+  const click = (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault();
+    go(to);
+  };
+  return <a href={to} className={className} aria-label={label} onClick={click}>{children}</a>;
+}
+
+export function WhatsAppIcon() {
+  return <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347M12.05 21.785h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884M20.463 3.488A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413" /></svg>;
+}
+
+/** A thing with no photo still says what it is. */
+export function Picture({ item, big = false }: { item: Pick<BuyItem, 'photo' | 'name' | 'category' | 'group' | 'photos'>; big?: boolean }) {
+  if (item.photo) return <img src={big ? item.photos[0] || item.photo : item.photo} alt="" loading={big ? 'eager' : 'lazy'} />;
+  const { Icon } = CATEGORIES.find((c) => c.id === categoryOf(item)) || CATEGORIES[9];
+  return <span className="m-nophoto"><Icon aria-hidden="true" /><b>{item.name}</b></span>;
+}
+
+export function Card({ item, onOpen }: { item: BuyItem; onOpen?: () => void }) {
+  const say = useSay();
+  const { lang } = useContext(LangContext);
+  const inside = (
+    <>
+      <span className="m-pic">
+        <Picture item={item} />
+        {item.condition && <span className="m-tag">{item.condition === 'new' ? say('New', 'Kipya') : say('Used', 'Kikozeseddwako')}</span>}
+      </span>
+      <span className="m-price">{item.from && <small>{say('From', 'Okuva ku')} </small>}{money(item.price)}</span>
+      {item.photo && <span className="m-name">{item.name}</span>}
+      <span className="m-where"><MapPin aria-hidden="true" /><span>{[item.place.split(',')[0], posted(item.posted, lang)].filter(Boolean).join(' · ')}</span></span>
+    </>
+  );
+  return onOpen
+    ? <button type="button" className="m-card" onClick={onOpen}>{inside}</button>
+    : <Go to={itemPath(item)} className="m-card">{inside}</Go>;
+}
+
+export function LangSwitch() {
+  const { lang, setLang } = useContext(LangContext);
+  return (
+    <div className="m-lang" role="group" aria-label="Language">
+      <button type="button" aria-pressed={lang === 'en'} onClick={() => setLang('en')}><span className="wide">English</span><span className="thin">EN</span></button>
+      <button type="button" aria-pressed={lang === 'lu'} onClick={() => setLang('lu')}><span className="wide">Luganda</span><span className="thin">LU</span></button>
+    </div>
+  );
+}
+
+export function Logo() {
+  return <img src="/market/boss-buy.svg" alt="BOSS Buy" width="149" height="32" />;
+}

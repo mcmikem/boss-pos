@@ -1,81 +1,79 @@
-// The buyer's page. A separate entry, so a buyer never downloads the till.
+// One shop's own page. A separate entry, so a buyer never downloads the till.
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Package, MapPin, Search, Phone, Clock } from 'lucide-react';
+import { Clock, MapPin, Phone, Search, Share2 } from 'lucide-react';
 import { shopWhatsApp, orderLink, type PublicShop } from './utils/shopPage';
-import { BuyPage } from './buy';
-import './index.css';
-
-// WhatsApp only, the number on imac.design.
-const REPORT = '256727790003';
+import { money, type Lang } from './market/items';
+import { HELP, LangContext, LangSwitch, Logo, Picture, savedLang, WhatsAppIcon } from './market/ui';
+import './market/market.css';
+import { shareLink } from './utils/share';
 
 export function ShopPage({ slug }: { slug: string }) {
+  const [lang, keep] = useState<Lang>(savedLang);
   const [shop, setShop] = useState<PublicShop | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<'' | 'gone' | 'offline'>('');
   const [query, setQuery] = useState('');
+  const setLang = (next: Lang) => { keep(next); try { localStorage.setItem('boss_buy_lang', next); } catch { /* private window */ } };
+  const say = (en: string, lu: string) => (lang === 'lu' ? lu : en);
 
   useEffect(() => {
-    fetch(`/api/public/shop/${encodeURIComponent(slug)}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(res.status === 404 ? 'This shop page is not available.' : 'Could not open the shop. Try again.');
-        const data = (await res.json()) as PublicShop;
-        document.title = `${data.name} · BOSS`;
-        setShop(data);
-      })
-      .catch((e: Error) => setError(e.message || 'Could not open the shop. Check your internet.'));
+    fetch(`/api/public/shop/${encodeURIComponent(slug)}`).then(async (res) => {
+      if (!res.ok) return setError(res.status === 404 ? 'gone' : 'offline');
+      const data = (await res.json()) as PublicShop;
+      document.title = `${data.name} · BOSS`;
+      setShop(data);
+    }).catch(() => setError('offline'));
   }, [slug]);
 
-  if (error) return <p className="p-8 text-center text-zinc-300">{error}</p>;
-  if (!shop) return <p className="p-8 text-center text-zinc-500">Opening the shop…</p>;
-
-  const number = shopWhatsApp(shop.phone);
-  const found = shop.products.filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const number = shop ? shopWhatsApp(shop.phone) : '';
+  const found = (shop?.products || []).filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const link = window.location.href.split('?')[0];
+  const share = () => shareLink(shop?.name || 'BOSS Buy', link);
 
   return (
-    <main className="mx-auto max-w-2xl lg:max-w-5xl p-4 space-y-4 text-white">
-      <header className="space-y-3">
-        <div className="flex items-center gap-3">
-          {shop.logo && <img src={shop.logo} alt="" className="w-14 h-14 rounded-2xl object-cover shrink-0" />}
-          <div className="min-w-0">
-            <h1 className="text-2xl font-black">{shop.name}</h1>
-            {shop.place && <p className="text-sm text-zinc-400 flex items-center gap-1"><MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />{shop.place}</p>}
-            {shop.opens && shop.closes && <p className="text-sm text-zinc-400 flex items-center gap-1"><Clock className="w-4 h-4 shrink-0" aria-hidden="true" />Open {shop.opens} to {shop.closes}</p>}
-          </div>
-        </div>
-        {shop.call && number && (
-          <a href={`tel:+${number}`} className="h-11 rounded-xl border border-white/15 text-sm font-bold flex items-center justify-center gap-2"><Phone className="w-4 h-4" aria-hidden="true" />Call the shop</a>
-        )}
-      </header>
-      {shop.products.length > 6 && (
-        <label className="flex items-center gap-2 h-12 px-3 rounded-xl bg-[#171717]">
-          <Search className="w-4 h-4 text-zinc-500" aria-hidden="true" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search this shop" aria-label="Search this shop" className="flex-1 min-w-0 bg-transparent outline-none text-base" />
-        </label>
-      )}
-      {found.length === 0 && <p className="py-8 text-center text-zinc-500">{shop.products.length ? 'Nothing by that name.' : 'No products yet.'}</p>}
-      <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-        {found.map((p, i) => (
-          <li key={`${p.name}-${i}`} className="rounded-2xl bg-[#171717] p-2 flex flex-col gap-1">
-            {p.photo
-              ? <img src={p.photo} alt="" loading="lazy" className="w-full aspect-square object-cover rounded-xl" />
-              : <div className="w-full aspect-square rounded-xl bg-[#262626] flex items-center justify-center"><Package className="w-8 h-8 text-zinc-600" aria-hidden="true" /></div>}
-            <span className="text-sm font-bold">{p.name}</span>
-            <span className="text-sm font-black text-gold-brand">{p.from ? 'From ' : ''}USh {p.price.toLocaleString('en-US')}</span>
-            {number && (
-              <a href={orderLink(number, shop.name, p)} target="_blank" rel="noreferrer" className="mt-auto h-10 rounded-xl bg-emerald-500 text-black text-xs font-black flex items-center justify-center">Order on WhatsApp</a>
-            )}
-          </li>
-        ))}
-      </ul>
-      <footer className="pt-4 pb-8 text-center text-xs text-zinc-500 space-y-2">
-        <p><a className="text-gold-brand font-bold" href="https://bosspos.imac.design">Get your own shop page with BOSS</a></p>
-        <p>You pay the shop directly. Check the goods before you pay.</p>
-        <p><a className="underline" target="_blank" rel="noreferrer" href={`https://wa.me/${REPORT}?text=${encodeURIComponent(`I want to report the BOSS shop page: ${slug}`)}`}>Report this shop</a></p>
-      </footer>
-    </main>
+    <LangContext.Provider value={{ lang, setLang }}>
+      <div className="m-app v-shop">
+        <header className="m-top"><div><a href="/buy" className="m-logo" aria-label="BOSS Buy"><Logo /></a><LangSwitch /></div></header>
+        <main>
+          {error && <div className="m-empty"><h2>{error === 'gone' ? say('This shop page is closed.', 'Edduuka lino liggaddwa ku yintaneeti.') : say('No internet?', 'Tewali yintaneeti?')}</h2></div>}
+          {!shop && !error && <div className="m-wrap m-grid m-ghosts">{Array.from({ length: 8 }, (_, i) => <span key={i} />)}</div>}
+          {shop && (
+            <>
+              <section className="m-front"><div className="m-wrap">
+                {shop.logo && <img src={shop.logo} alt="" />}
+                <div>
+                  <h1>{shop.name}</h1>
+                  <p>{shop.place && <span><MapPin aria-hidden="true" />{shop.place}</span>}{shop.opens && shop.closes && <span><Clock aria-hidden="true" />{shop.opens} – {shop.closes}</span>}</p>
+                </div>
+                <div className="m-frontact">
+                  {number && <a className="m-btn green" target="_blank" rel="noreferrer" href={`https://wa.me/${number}`}><WhatsAppIcon />WhatsApp</a>}
+                  {shop.call && number && <a className="m-btn line" href={`tel:+${number}`}><Phone aria-hidden="true" />{say('Call', 'Kuba essimu')}</a>}
+                  <button type="button" className="m-btn line" onClick={share} aria-label={say('Share', 'Gabana')}><Share2 aria-hidden="true" /></button>
+                </div>
+              </div></section>
+              <section className="m-wrap">
+                {shop.products.length > 6 && <label className="m-search"><Search aria-hidden="true" /><input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={say('Search this shop', 'Noonya mu dduuka lino')} aria-label={say('Search this shop', 'Noonya mu dduuka lino')} /></label>}
+                {found.length === 0 && <div className="m-empty"><p>{shop.products.length ? say('Nothing by that name.', 'Tewali kiyitibwa bwe kityo.') : say('No products yet.', 'Tewannabaawo bintu.')}</p></div>}
+                <div className="m-grid">{found.map((p, i) => (
+                  <div className="m-card" key={`${p.name}-${i}`}>
+                    <span className="m-pic"><Picture item={{ name: p.name, photo: p.photo, photos: [], category: '', group: p.category }} /></span>
+                    <span className="m-price">{p.from && <small>{say('From', 'Okuva ku')} </small>}{money(p.price)}</span>
+                    {p.photo && <span className="m-name">{p.name}</span>}
+                    {number && <a className="m-btn green small" href={orderLink(number, shop.name, p)} target="_blank" rel="noreferrer"><WhatsAppIcon />{say('Order', 'Lagiriza')}</a>}
+                  </div>
+                ))}</div>
+              </section>
+            </>
+          )}
+        </main>
+        <footer className="m-foot"><Logo />
+          <p>{say('You pay the shop directly. Look at the goods before you pay.', 'Sasula dduuka lyennyini. Sooka olabe ebintu.')}</p>
+          <p><a href="https://bosspos.imac.design">{say('Get a page for your shop', 'Funa omuko gw’edduuka lyo')}</a> <a target="_blank" rel="noreferrer" href={`https://wa.me/${HELP}?text=${encodeURIComponent(`I want to report the BOSS shop page: ${slug}`)}`}>{say('Report this shop', 'Loopa edduuka lino')}</a></p>
+        </footer>
+      </div>
+    </LangContext.Provider>
   );
 }
 
 const root = document.getElementById('root');
-const path = window.location.pathname;
-if (root) createRoot(root).render(path.startsWith('/buy') ? <BuyPage /> : <ShopPage slug={decodeURIComponent(path.split('/')[2] || '')} />);
+if (root) createRoot(root).render(<ShopPage slug={decodeURIComponent(window.location.pathname.split('/')[2] || '')} />);

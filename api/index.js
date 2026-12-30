@@ -1089,24 +1089,37 @@ function qty3(v) {
 // Render an image to a uniform 320x320 square JPEG thumbnail in WASM. This
 // replaces Sharp so the same endpoint can run on Cloudflare Workers.
 async function renderThumbnail(buf) {
+  return renderPhoto(buf, { edge: 320, quality: 70, square: true });
+}
+
+// `edge` is the longest side; a photo is never made bigger than it came.
+async function renderPhoto(buf, { edge, quality, square: cut = false }) {
   let input;
   let square;
-  let thumbnail;
+  let output;
   try {
     input = PhotonImage.new_from_byteslice(new Uint8Array(buf));
-    const width = input.get_width();
-    const height = input.get_height();
+    let width = input.get_width();
+    let height = input.get_height();
     if (!width || !height || width * height > 16 * 1024 * 1024) return null;
-    const edge = Math.min(width, height);
-    const left = Math.floor((width - edge) / 2);
-    const top = Math.floor((height - edge) / 2);
-    square = crop(input, left, top, left + edge, top + edge);
-    thumbnail = resize(square, 320, 320, SamplingFilter.Lanczos3);
-    return Buffer.from(thumbnail.get_bytes_jpeg(70));
+    if (cut) {
+      const side = Math.min(width, height);
+      const left = Math.floor((width - side) / 2);
+      const top = Math.floor((height - side) / 2);
+      square = crop(input, left, top, left + side, top + side);
+      width = edge;
+      height = edge;
+    } else {
+      const scale = Math.min(1, edge / Math.max(width, height));
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
+    output = resize(square || input, width, height, SamplingFilter.Lanczos3);
+    return Buffer.from(output.get_bytes_jpeg(quality));
   } catch {
     return null;
   } finally {
-    thumbnail?.free();
+    output?.free();
     square?.free();
     input?.free();
   }
@@ -2013,7 +2026,7 @@ const shopItems = registerShopPagePublic(app, {
     return runInShop(shopId, () => serve(true));
   },
 });
-registerBuyPublic(app, { mainSql, asHandler, clientIp, renderThumbnail, shopItems });
+registerBuyPublic(app, { mainSql, asHandler, clientIp, renderPhoto, shopItems });
 
 // Everything after this point requires a valid token — writes AND reads.
 // /api/cron/* self-guard with CRON_SECRET, so they bypass the till-token check

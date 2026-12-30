@@ -399,7 +399,8 @@ export default defineConfig(() => {
         name: 'shop-page-route',
         configureServer(server: { middlewares: { use: (fn: (req: { url?: string }, res: unknown, next: () => void) => void) => void } }) {
           server.middlewares.use((req, _res, next) => {
-            if (req.url?.startsWith('/s/') || /^\/buy(\?|$)/.test(req.url || '')) req.url = '/shop.html';
+            if (req.url?.startsWith('/s/')) req.url = '/shop.html';
+            if (/^\/buy([/?]|$)/.test(req.url || '')) req.url = '/buy.html';
             next();
           });
         },
@@ -444,14 +445,15 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,svg,png,ico,json}'],
-          globIgnores: ['registerSW.js'],
+          // Buyers' pages are never opened from the till, so tills do not download them.
+          globIgnores: ['registerSW.js', 'market/**', 'buy.html', 'shop.html', 'assets/buy-*', 'assets/shop-*', 'assets/market-*'],
           maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           inlineWorkboxRuntime: true,
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/s\//, /^\/buy(\?|$)/],
+          navigateFallbackDenylist: [/^\/s\//, /^\/buy([/?]|$)/],
           runtimeCaching: [
             // Product photos are immutable public assets — CacheFirst means the
             // till serves them instantly from the SW after the first fetch, so
@@ -499,7 +501,7 @@ export default defineConfig(() => {
     build: {
       chunkSizeWarningLimit: 600,
       rollupOptions: {
-        input: { main: path.resolve(__dirname, 'index.html'), shop: path.resolve(__dirname, 'shop.html') },
+        input: { main: path.resolve(__dirname, 'index.html'), shop: path.resolve(__dirname, 'shop.html'), buy: path.resolve(__dirname, 'buy.html') },
         output: {
           manualChunks: {
             react: ['react', 'react-dom'],

@@ -87,8 +87,17 @@
       "destination": "/shop.html"
     },
     {
+      "source": "/buy/item/(.*)",
+      "has": [{ "type": "header", "key": "user-agent", "value": ".*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|TelegramBot|LinkedInBot).*" }],
+      "destination": "/api"
+    },
+    {
       "source": "/buy",
-      "destination": "/shop.html"
+      "destination": "/buy.html"
+    },
+    {
+      "source": "/buy/(.*)",
+      "destination": "/buy.html"
     },
     {
       "source": "/(.*)",

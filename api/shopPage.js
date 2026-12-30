@@ -86,7 +86,7 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
         for (const row of products) {
           if (!shown.has(String(row.id))) continue;
           const item = publicProduct(row, slug);
-          items.push({ kind: 'shop', id: `${slug}:${row.id}`, name: item.name, price: item.price, from: item.from, photo: item.photo, place: page.place, seller: shop, phone: page.phone, call: page.call, details: '', shop: `/s/${slug}` });
+          items.push({ kind: 'shop', id: `${slug}:${row.id}`, name: item.name, price: item.price, from: item.from, photo: item.photo, place: page.place, seller: shop, phone: page.phone, call: page.call, details: '', shop: `/s/${slug}`, photos: [], category: '', group: item.category, condition: '', negotiable: false, posted: '', checked: false });
         }
       });
     }
@@ -176,6 +176,8 @@ export function registerShopPageOwner(app, { sql, mainSql, asHandler, requireMan
 // nothing here runs unless BUY_ENABLED=1.
 export const buyEnabled = () => process.env.BUY_ENABLED === '1';
 export const LISTING_DAYS = 30;
+export const CATEGORIES = ['phones', 'electronics', 'furniture', 'home', 'clothes', 'food', 'cars', 'school', 'services', 'other'];
+const MAX_PHOTOS = 4;
 // Many phones share one address on mobile data, so this is loose; the per-number limit is the tight one.
 const PER_DAY = 20;
 const PER_PHONE = 10;
@@ -184,48 +186,87 @@ const MAX_PHOTO = 4 * 1024 * 1024;
 const hash = (value) => createHash('sha256').update(String(value)).digest('hex');
 const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const since = (days) => new Date(Date.now() - days * 86400000).toISOString();
+const dataUrl = (bytes) => `data:image/jpeg;base64,${Buffer.from(bytes).toString('base64')}`;
+const html = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/** What a seller typed, checked. Returns { error } or { listing }. */
+/** A price in whole shillings, or 0 if it is not one we accept. */
+export function readPrice(value) {
+  const price = Math.round(Number(value));
+  return Number.isFinite(price) && price >= 100 && price <= 1e10 ? price : 0;
+}
+
+/** What a seller typed, checked. Returns { error, field } or { listing }. */
 export function readListing(body = {}) {
   const listing = {
     name: clean(body.name, 80),
-    price: Math.round(Number(body.price)),
+    price: readPrice(body.price),
     place: clean(body.place, 80),
     seller: clean(body.seller, 60),
     phone: accountPhone(body.phone),
-    details: clean(body.details, 400),
+    details: clean(body.details, 600),
+    category: CATEGORIES.includes(body.category) ? body.category : 'other',
+    condition: ['new', 'used'].includes(body.condition) ? body.condition : '',
+    negotiable: body.negotiable === true,
   };
-  if (listing.name.length < 3) return { error: 'Say what you are selling' };
-  if (!Number.isFinite(listing.price) || listing.price < 100 || listing.price > 1e10) return { error: 'Enter the price in shillings' };
-  if (!listing.place) return { error: 'Say where buyers can find it' };
-  if (!listing.seller) return { error: 'Enter your name' };
-  if (!listing.phone) return { error: 'Enter your WhatsApp number, like 0772 123456' };
+  if (listing.name.length < 3) return { field: 'name', error: 'Say what you are selling' };
+  if (!listing.price) return { field: 'price', error: 'Enter the price in shillings' };
+  if (!listing.place) return { field: 'place', error: 'Say where buyers can find it' };
+  if (!listing.seller) return { field: 'seller', error: 'Enter your name' };
+  if (!listing.phone) return { field: 'phone', error: 'Enter your WhatsApp number, like 0772 123456' };
   return { listing };
 }
 
+/** What WhatsApp and Facebook read to draw a link's picture and title. */
+export function previewPage({ title, text, image, url }) {
+  return `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>${html(title)}</title>
+<meta name="description" content="${html(text)}"><meta property="og:type" content="website"><meta property="og:site_name" content="BOSS Buy">
+<meta property="og:title" content="${html(title)}"><meta property="og:description" content="${html(text)}">
+<meta property="og:image" content="${html(image)}"><meta property="og:url" content="${html(url)}"><meta name="twitter:card" content="summary_large_image">
+</head><body><h1>${html(title)}</h1><p>${html(text)}</p></body></html>`;
+}
+
 let ready;
-const ensureTable = (mainSql) => (ready ||= mainSql`CREATE TABLE IF NOT EXISTS listings (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, price BIGINT NOT NULL, place TEXT NOT NULL,
-  seller TEXT NOT NULL, phone TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
-  photo BYTEA NOT NULL, status TEXT NOT NULL DEFAULT 'waiting',
-  remove_hash TEXT NOT NULL, ip_hash TEXT NOT NULL, created_at TEXT NOT NULL
-)`.catch((e) => { ready = undefined; throw e; }));
+const ensureTable = (mainSql) => (ready ||= (async () => {
+  await mainSql`CREATE TABLE IF NOT EXISTS listings (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, price BIGINT NOT NULL, place TEXT NOT NULL,
+    seller TEXT NOT NULL, phone TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
+    photo BYTEA NOT NULL, status TEXT NOT NULL DEFAULT 'waiting',
+    remove_hash TEXT NOT NULL, ip_hash TEXT NOT NULL, created_at TEXT NOT NULL
+  )`;
+  await mainSql`ALTER TABLE listings ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'other'`;
+  await mainSql`ALTER TABLE listings ADD COLUMN IF NOT EXISTS condition TEXT NOT NULL DEFAULT ''`;
+  await mainSql`ALTER TABLE listings ADD COLUMN IF NOT EXISTS negotiable BOOLEAN NOT NULL DEFAULT false`;
+  await mainSql`ALTER TABLE listings ADD COLUMN IF NOT EXISTS photos INTEGER NOT NULL DEFAULT 0`;
+  // The admin has seen a WhatsApp message come from this item's own number.
+  await mainSql`ALTER TABLE listings ADD COLUMN IF NOT EXISTS phone_ok BOOLEAN NOT NULL DEFAULT false`;
+  // listings.photo is the small one for the grid; these are the big ones.
+  await mainSql`CREATE TABLE IF NOT EXISTS listing_photos (
+    listing_id TEXT NOT NULL, n INTEGER NOT NULL, data BYTEA NOT NULL, PRIMARY KEY (listing_id, n)
+  )`;
+})().catch((e) => { ready = undefined; throw e; }));
 
 /** Buyers and sellers have no account, so these sit before the token check. */
-export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderThumbnail, shopItems }) {
+export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderPhoto, shopItems }) {
   const route = (serve) => asHandler(async (req, res) => {
     if (!buyEnabled()) return res.status(404).json({ error: 'BOSS Buy is not open yet' });
     await ensureTable(mainSql);
     await serve(req, res);
   });
+  const jpeg = (res, bytes) => {
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(Buffer.from(bytes));
+  };
 
   app.get('/api/public/buy', route(async (_req, res) => {
-    const rows = await mainSql`SELECT id, name, price, place, seller, phone, details FROM listings
+    const rows = await mainSql`SELECT id, name, price, place, seller, phone, details, category, condition, negotiable, photos, phone_ok, created_at FROM listings
       WHERE status='approved' AND created_at > ${since(LISTING_DAYS)} ORDER BY created_at DESC LIMIT 200`;
     const people = rows.map((r) => ({
       kind: 'person', id: r.id, name: r.name, price: Number(r.price), from: false,
-      photo: `/api/public/buy/${r.id}/photo`, place: r.place, seller: r.seller,
-      phone: r.phone, call: true, details: r.details, shop: '',
+      photo: `/api/public/buy/${r.id}/photo`,
+      photos: Array.from({ length: r.photos }, (_, n) => `/api/public/buy/${r.id}/photo/${n}`),
+      place: r.place, seller: r.seller, phone: r.phone, call: true, details: r.details, shop: '',
+      category: r.category, condition: r.condition, negotiable: r.negotiable, posted: r.created_at, checked: r.phone_ok,
     }));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ items: [...people, ...await shopItems()] });
@@ -234,40 +275,91 @@ export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderThu
   app.get('/api/public/buy/:id/photo', route(async (req, res) => {
     const [row] = await mainSql`SELECT photo FROM listings WHERE id=${String(req.params.id)} AND status='approved'`;
     if (!row) return res.status(404).json({ error: 'Not found' });
-    res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.send(Buffer.from(row.photo));
+    jpeg(res, row.photo);
+  }));
+
+  app.get('/api/public/buy/:id/photo/:n', route(async (req, res) => {
+    const n = Number(req.params.n);
+    const [row] = Number.isInteger(n) && n >= 0 && n < MAX_PHOTOS
+      ? await mainSql`SELECT p.data FROM listing_photos p JOIN listings l ON l.id=p.listing_id WHERE l.id=${String(req.params.id)} AND l.status='approved' AND p.n=${n}` : [];
+    if (!row) return res.status(404).json({ error: 'Not found' });
+    jpeg(res, row.data);
   }));
 
   app.post('/api/public/buy', route(async (req, res) => {
-    const { listing, error } = readListing(req.body);
-    if (error) return res.status(400).json({ error });
-    const data = String(req.body?.photo || '');
-    const raw = Buffer.from(data.slice(data.indexOf(',') + 1), 'base64');
-    if (!raw.length) return res.status(400).json({ error: 'Add a photo of what you are selling' });
-    if (raw.length > MAX_PHOTO) return res.status(400).json({ error: 'That photo is too big. Try another one' });
+    const { listing, error, field } = readListing(req.body);
+    const sent = (Array.isArray(req.body?.photos) ? req.body.photos : []).slice(0, MAX_PHOTOS).map(String);
+    if (!sent.length) return res.status(400).json({ field: 'photos', error: 'Add a photo of what you are selling' });
+    if (error) return res.status(400).json({ field, error });
+    const raw = sent.map((data) => Buffer.from(data.slice(data.indexOf(',') + 1), 'base64'));
+    if (raw.some((r) => r.length > MAX_PHOTO)) return res.status(400).json({ field: 'photos', error: 'That photo is too big. Try another one' });
 
     const ip = hash(clientIp(req)).slice(0, 24);
     const [today] = await mainSql`SELECT COUNT(*)::int AS n FROM listings WHERE ip_hash=${ip} AND created_at > ${since(1)}`;
-    const [mine] = await mainSql`SELECT COUNT(*)::int AS n FROM listings WHERE phone=${listing.phone} AND status <> 'removed' AND created_at > ${since(LISTING_DAYS)}`;
+    const [mine] = await mainSql`SELECT COUNT(*)::int AS n FROM listings WHERE phone=${listing.phone} AND status IN ('waiting','approved') AND created_at > ${since(LISTING_DAYS)}`;
     if (today.n >= PER_DAY || mine.n >= PER_PHONE) return res.status(429).json({ error: 'You have posted enough for now. Try again later' });
 
-    const photo = await renderThumbnail(raw);
-    if (!photo) return res.status(400).json({ error: 'That file is not a photo' });
+    const small = await renderPhoto(raw[0], { edge: 480, quality: 76, square: true });
+    const big = [];
+    for (const r of raw) big.push(await renderPhoto(r, { edge: 1200, quality: 78 }));
+    if (!small || big.some((b) => !b)) return res.status(400).json({ field: 'photos', error: 'That file is not a photo' });
     const id = randomBytes(8).toString('hex');
     const key = randomBytes(16).toString('hex');
-    await mainSql`INSERT INTO listings (id, name, price, place, seller, phone, details, photo, remove_hash, ip_hash, created_at)
-      VALUES (${id}, ${listing.name}, ${listing.price}, ${listing.place}, ${listing.seller}, ${listing.phone}, ${listing.details}, ${photo}, ${hash(key)}, ${ip}, ${new Date().toISOString()})`;
+    for (const [n, data] of big.entries()) await mainSql`INSERT INTO listing_photos (listing_id, n, data) VALUES (${id}, ${n}, ${data})`;
+    await mainSql`INSERT INTO listings (id, name, price, place, seller, phone, details, category, condition, negotiable, photos, photo, remove_hash, ip_hash, created_at)
+      VALUES (${id}, ${listing.name}, ${listing.price}, ${listing.place}, ${listing.seller}, ${listing.phone}, ${listing.details}, ${listing.category}, ${listing.condition}, ${listing.negotiable}, ${big.length}, ${small}, ${hash(key)}, ${ip}, ${new Date().toISOString()})`;
     res.status(201).json({ id, key });
   }));
 
-  // The seller's own "it is sold" link.
+  const owns = async (id, key) => {
+    const [row] = await mainSql`SELECT remove_hash, status, price, created_at FROM listings WHERE id=${String(id)}`;
+    return row && timingSafeEqual(Buffer.from(hash(key || '')), Buffer.from(row.remove_hash)) ? row : null;
+  };
+
+  // The seller's own phone asks how its items are doing.
+  app.post('/api/public/buy/mine', route(async (req, res) => {
+    const asked = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 20);
+    const statuses = {};
+    const prices = {};
+    for (const { id, key } of asked) {
+      const row = await owns(id, key);
+      if (!row) continue;
+      statuses[String(id)] = row.status === 'approved' && row.created_at < since(LISTING_DAYS) ? 'ended' : row.status;
+      prices[String(id)] = Number(row.price);
+    }
+    res.json({ statuses, prices });
+  }));
+
+  // Only the price: new words or photos would need checking again.
+  app.post('/api/public/buy/:id/price', route(async (req, res) => {
+    const id = String(req.params.id);
+    const price = readPrice(req.body?.price);
+    if (!price) return res.status(400).json({ field: 'price', error: 'Enter the price in shillings' });
+    if (!await owns(id, req.body?.key)) return res.status(404).json({ error: 'That link does not match an item' });
+    const done = await mainSql`UPDATE listings SET price=${price} WHERE id=${id} AND status IN ('waiting','approved') RETURNING id`;
+    if (!done.length) return res.status(409).json({ error: 'This item is no longer up' });
+    res.json({ price });
+  }));
+
   app.post('/api/public/buy/:id/remove', route(async (req, res) => {
-    const [row] = await mainSql`SELECT remove_hash FROM listings WHERE id=${String(req.params.id)}`;
-    const given = Buffer.from(hash(req.body?.key || ''));
-    if (!row || !timingSafeEqual(given, Buffer.from(row.remove_hash))) return res.status(404).json({ error: 'That link does not match an item' });
-    await mainSql`UPDATE listings SET status='removed' WHERE id=${String(req.params.id)}`;
+    const id = String(req.params.id);
+    if (!await owns(id, req.body?.key)) return res.status(404).json({ error: 'That link does not match an item' });
+    await mainSql`UPDATE listings SET status='removed' WHERE id=${id}`;
     res.json({ removed: true });
+  }));
+
+  // Only link-preview robots are sent here (vercel.json); people get the app.
+  app.get('/buy/item/:id', route(async (req, res) => {
+    const base = `https://${req.get('host')}`;
+    const id = String(req.params.id);
+    const [mine] = await mainSql`SELECT name, price, place, photos FROM listings WHERE id=${id} AND status='approved' AND created_at > ${since(LISTING_DAYS)}`;
+    const item = mine ? { ...mine, photo: `/api/public/buy/${id}/photo${mine.photos ? '/0' : ''}` } : id.includes(':') ? (await shopItems()).find((i) => i.id === id) : null;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(previewPage(item ? {
+      title: `${item.name}, USh ${Number(item.price).toLocaleString('en-US')}`,
+      text: `${item.place ? `${item.place}. ` : ''}See it on BOSS Buy and talk to the seller on WhatsApp.`,
+      image: `${base}${item.photo || '/market/share.jpg'}`, url: `${base}/buy/item/${encodeURIComponent(id)}`,
+    } : { title: 'BOSS Buy', text: 'Buy and sell with shops and people in Uganda.', image: `${base}/market/share.jpg`, url: `${base}/buy` }));
   }));
 }
 
@@ -276,20 +368,30 @@ export function registerBuyAdmin(app, { mainSql, asHandler, requireSuperAdmin })
   app.get('/api/admin/listings', requireSuperAdmin, asHandler(async (_req, res) => {
     if (!buyEnabled()) return res.json({ open: false, listings: [] });
     await ensureTable(mainSql);
-    const rows = await mainSql`SELECT id, name, price, place, seller, phone, details, photo, status, created_at FROM listings
+    const rows = await mainSql`SELECT id, name, price, place, seller, phone, details, category, condition, negotiable, photos, photo, phone_ok, status, created_at FROM listings
       WHERE status IN ('waiting','approved') AND created_at > ${since(LISTING_DAYS)}
-      ORDER BY (status='waiting') DESC, created_at DESC LIMIT 100`;
-    res.json({
-      open: true,
-      listings: rows.map(({ photo, ...r }) => ({ ...r, price: Number(r.price), photo: `data:image/jpeg;base64,${Buffer.from(photo).toString('base64')}` })),
-    });
+      ORDER BY (status='waiting') DESC, created_at DESC LIMIT 50`;
+    res.json({ open: true, listings: rows.map(({ photo, ...r }) => ({ ...r, price: Number(r.price), photo: dataUrl(photo) })) });
+  }));
+
+  // Every photo has to be seen before a yes, not just the first.
+  app.get('/api/admin/listings/:id/photos', requireSuperAdmin, asHandler(async (req, res) => {
+    if (!buyEnabled()) return res.json({ photos: [] });
+    await ensureTable(mainSql);
+    const rows = await mainSql`SELECT data FROM listing_photos WHERE listing_id=${String(req.params.id)} ORDER BY n`;
+    res.json({ photos: rows.map((r) => dataUrl(r.data)) });
   }));
 
   app.post('/api/admin/listings/:id', requireSuperAdmin, asHandler(async (req, res) => {
     const status = req.body?.status;
-    if (!buyEnabled() || !['approved', 'removed'].includes(status)) return res.status(400).json({ error: 'Choose approve or remove' });
+    if (!buyEnabled() || !['approved', 'rejected'].includes(status)) return res.status(400).json({ error: 'Choose approve or reject' });
     await ensureTable(mainSql);
-    const done = await mainSql`UPDATE listings SET status=${status} WHERE id=${String(req.params.id)} AND status <> 'removed' RETURNING id`;
+    const id = String(req.params.id);
+    // Buyers are told the number was checked, so nothing goes up without it.
+    if (status === 'approved' && req.body?.phoneOk !== true) return res.status(400).json({ error: 'Check the seller’s WhatsApp number first' });
+    const done = status === 'approved'
+      ? await mainSql`UPDATE listings SET status='approved', phone_ok=true WHERE id=${id} AND status IN ('waiting','approved') RETURNING id`
+      : await mainSql`UPDATE listings SET status='rejected' WHERE id=${id} AND status IN ('waiting','approved') RETURNING id`;
     if (!done.length) return res.status(404).json({ error: 'That item is gone' });
     res.json({ status });
   }));

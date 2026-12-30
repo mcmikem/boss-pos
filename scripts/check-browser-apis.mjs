@@ -59,6 +59,7 @@ const LEGACY_FLOOR = 49;
 const ALLOWED = new Map([
   ['AbortController', 'src/App.tsx — feature-detected before use, and live sync degrades without it. src/utils/sentry.ts — guarded.'],
   ['navigator.clipboard', 'src/utils/copy.ts — copyText() falls back to a selection copy, and every call site goes through it.'],
+  ['navigator.share', 'src/utils/share.ts — shareLink() opens a WhatsApp message where it is missing, and every share button goes through it.'],
   ['URL.createObjectURL', 'Chrome 49+, supported on both floors.'],
 ]);
 

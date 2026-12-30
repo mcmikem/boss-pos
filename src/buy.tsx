@@ -1,204 +1,319 @@
-// BOSS Buy (trial): one search over what people post and what shops show.
-import { FormEvent, useEffect, useState } from 'react';
-import { MapPin, Search, Phone, ArrowLeft, Plus, Store, User } from 'lucide-react';
-import { shopWhatsApp, orderLink } from './utils/shopPage';
+// BOSS Buy: what shops show and what people post, in one place to look.
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowLeft, BadgeCheck, House, MapPin, Phone, Plus, Search, Share2, ShoppingBag, Store, UserRound, X } from 'lucide-react';
+import { shopWhatsApp } from './utils/shopPage';
+import { areasIn, askLink, categoryOf, EVERYTHING, itemPath, look, mixed, money, posted, shopsIn, type BuyItem, type Lang, type Look, type Sort } from './market/items';
+import { Card, CATEGORIES, Go, go, HELP, LangContext, LangSwitch, Logo, Picture, savedLang, useSay, WhatsAppIcon } from './market/ui';
+import { MyItems, Sell } from './market/Sell';
+import './market/market.css';
+import { shareLink } from './utils/share';
 
-// WhatsApp only, the number on imac.design.
-const REPORT = '256727790003';
-const field = 'w-full h-12 rounded-xl bg-[#171717] border border-white/10 px-3 text-base text-white outline-none focus:border-gold-brand';
-const primary = 'w-full h-12 rounded-xl bg-gold-brand text-black font-black flex items-center justify-center gap-2 disabled:opacity-50';
+const lookPath = (l: Look) => {
+  const query = new URLSearchParams();
+  if (l.q) query.set('q', l.q);
+  if (l.cat) query.set('c', l.cat);
+  if (l.kind !== 'all') query.set('from', l.kind);
+  if (l.sort !== 'new') query.set('sort', l.sort);
+  if (l.area) query.set('area', l.area);
+  if (l.min) query.set('min', String(l.min));
+  if (l.max) query.set('max', String(l.max));
+  return `/buy/find?${query}`;
+};
+const lookFrom = (search: string): Look => {
+  const query = new URLSearchParams(search);
+  const kind = query.get('from');
+  const sort = query.get('sort');
+  const shillings = (key: string) => Number((query.get(key) || '').replace(/\D/g, ''));
+  return { area: query.get('area') || '', min: shillings('min'), max: shillings('max'), q: query.get('q') || '', cat: query.get('c') || '', kind: kind === 'shop' || kind === 'person' ? kind : 'all', sort: sort === 'cheap' || sort === 'dear' ? sort : 'new' };
+};
 
-export interface BuyItem {
-  kind: 'shop' | 'person'; id: string; name: string; price: number; from: boolean; photo: string;
-  place: string; seller: string; phone: string; call: boolean; details: string; shop: string;
-}
-
-export function searchItems(items: BuyItem[], query: string, kind: 'all' | BuyItem['kind']) {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return items.filter((item) => (kind === 'all' || item.kind === kind)
-    && words.every((w) => `${item.name} ${item.details} ${item.place} ${item.seller}`.toLowerCase().includes(w)));
-}
-
-/** A phone photo is several megabytes; the server only keeps a small square. */
-async function shrink(file: File): Promise<string> {
-  const read = (blob: Blob) => new Promise<string>((done, fail) => {
-    const reader = new FileReader();
-    reader.onload = () => done(String(reader.result));
-    reader.onerror = () => fail(new Error('Could not read that photo'));
-    reader.readAsDataURL(blob);
-  });
-  const original = await read(file);
-  const image = new Image();
-  const loaded = await new Promise<boolean>((done) => { image.onload = () => done(true); image.onerror = () => done(false); image.src = original; });
-  if (!loaded) return original;
-  const scale = Math.min(1, 1000 / Math.max(image.width, image.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(image.width * scale);
-  canvas.height = Math.round(image.height * scale);
-  canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.82);
-}
-
-async function send<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new Error(data?.error || 'Not sent. Check your internet and try again.');
-  return data as T;
-}
-
-function Card({ item }: { item: BuyItem }) {
-  const number = shopWhatsApp(item.phone);
-  return (
-    <li className="rounded-2xl bg-[#171717] p-2 flex flex-col gap-1">
-      {item.photo
-        ? <img src={item.photo} alt="" loading="lazy" className="w-full aspect-square object-cover rounded-xl" />
-        : <div className="w-full aspect-square rounded-xl bg-[#262626] flex items-center justify-center text-xs text-zinc-500">No photo</div>}
-      <span className="text-sm font-bold break-words">{item.name}</span>
-      <span className="text-sm font-black text-gold-brand">{item.from ? 'From ' : ''}USh {item.price.toLocaleString('en-US')}</span>
-      {item.details && <span className="text-xs text-zinc-400 line-clamp-3 break-words">{item.details}</span>}
-      <span className="text-xs text-zinc-500 flex items-center gap-1">
-        {item.kind === 'shop' ? <Store className="w-3 h-3 shrink-0" aria-hidden="true" /> : <User className="w-3 h-3 shrink-0" aria-hidden="true" />}
-        {item.shop ? <a className="underline truncate" href={item.shop}>{item.seller}</a> : <span className="truncate">{item.seller}</span>}
-      </span>
-      {item.place && <span className="text-xs text-zinc-500 flex items-center gap-1"><MapPin className="w-3 h-3 shrink-0" aria-hidden="true" /><span className="truncate">{item.place}</span></span>}
-      {number && (
-        <div className="mt-auto flex gap-1">
-          <a href={orderLink(number, item.seller, item)} target="_blank" rel="noreferrer" className="flex-1 h-10 rounded-xl bg-emerald-500 text-black text-xs font-black flex items-center justify-center">WhatsApp</a>
-          {item.call && <a href={`tel:+${number}`} aria-label={`Call ${item.seller}`} className="w-10 h-10 rounded-xl border border-white/15 flex items-center justify-center"><Phone className="w-4 h-4" aria-hidden="true" /></a>}
-        </div>
-      )}
-      <a className="text-[11px] text-zinc-600 underline self-center" target="_blank" rel="noreferrer"
-        href={`https://wa.me/${REPORT}?text=${encodeURIComponent(`I want to report a BOSS Buy item: ${item.name} (${item.id})`)}`}>Report</a>
-    </li>
-  );
-}
-
-function SellForm({ onDone }: { onDone: () => void }) {
-  const [form, setForm] = useState({ name: '', price: '', place: '', seller: '', phone: '', details: '' });
-  const [photo, setPhoto] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [posted, setPosted] = useState('');
-
-  const input = (key: keyof typeof form, label: string, extra: Record<string, string> = {}) => (
-    <label className="block text-sm text-zinc-400">{label}
-      <input className={field} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} {...extra} />
-    </label>
-  );
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const made = await send<{ id: string; key: string }>('/api/public/buy', { ...form, price: Number(form.price.replace(/[,\s]/g, '')), photo });
-      setPosted(`${window.location.origin}/buy?remove=${made.id}.${made.key}`);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+function SearchBox({ value, keep = EVERYTHING }: { value: string; keep?: Look }) {
+  const say = useSay();
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur();
+    go(lookPath({ ...keep, q: text.trim() }));
   };
-
-  if (posted) return (
-    <div className="space-y-3">
-      <h2 className="text-xl font-black">Sent. We check it first</h2>
-      <p className="text-sm text-zinc-300">Buyers see it after we approve it. It stays up for 30 days.</p>
-      <p className="text-sm text-zinc-300">Keep this link. Open it when the item is sold, to take it down.</p>
-      <p className="text-xs break-all rounded-xl bg-[#171717] p-3 select-all">{posted}</p>
-      <a className={primary} target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`Remove my BOSS Buy item when sold: ${posted}`)}`}>Save the link on WhatsApp</a>
-      <button type="button" className="w-full h-12 rounded-xl border border-white/15 font-bold" onClick={onDone}>Back to BOSS Buy</button>
-    </div>
-  );
-
   return (
-    <form onSubmit={submit} className="space-y-3 max-w-md mx-auto">
-      <h2 className="text-xl font-black">Sell something</h2>
-      <label className="block rounded-xl border border-dashed border-white/20 p-3 text-center cursor-pointer focus-within:border-gold-brand">
-        {photo ? <img src={photo} alt="Your photo" className="mx-auto max-h-48 rounded-lg" /> : <span className="text-sm font-bold">Add a photo</span>}
-        <input type="file" accept="image/*" className="sr-only" onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) shrink(file).then(setPhoto, (err: Error) => setError(err.message));
-        }} />
-      </label>
-      {input('name', 'What are you selling?', { maxLength: '80' })}
-      {input('price', 'Price in shillings', { inputMode: 'numeric' })}
-      {input('place', 'Where can buyers find it?', { placeholder: 'Kyebando, Kampala', maxLength: '80' })}
-      {input('details', 'Anything else? (optional)', { maxLength: '400' })}
-      {input('seller', 'Your name', { autoComplete: 'name' })}
-      {input('phone', 'Your WhatsApp number', { inputMode: 'tel', autoComplete: 'tel' })}
-      <p className="text-xs text-zinc-500">Everyone can see your name, number and place.</p>
-      {error && <p role="alert" className="text-sm text-rose-400">{error}</p>}
-      <button className={primary} disabled={busy}>{busy ? 'Sending…' : 'Send'}</button>
+    <form className="m-search" role="search" onSubmit={submit}>
+      <Search aria-hidden="true" />
+      <input type="search" enterKeyHint="search" value={text} onChange={(e) => setText(e.target.value)} placeholder={say('Fridge, sofa, Ntinda', 'Firiigi, entebe, Ntinda')} aria-label={say('Search BOSS Buy', 'Noonya ku BOSS Buy')} />
+      <button>{say('Find it', 'Noonya')}</button>
     </form>
   );
 }
 
-function RemoveMine({ code, onDone }: { code: string; onDone: () => void }) {
-  const [state, setState] = useState('');
-  const [id, key] = code.split('.');
-  const remove = () => send(`/api/public/buy/${encodeURIComponent(id)}/remove`, { key })
-    .then(() => setState('Your item is taken down.'), (e: Error) => setState(e.message));
+/** Lowest and highest price, applied when the person leaves the box or presses Go. */
+function PriceBox({ value, label, onSet }: { value: number; label: string; onSet: (n: number) => void }) {
+  const [text, setText] = useState('');
+  useEffect(() => setText(value ? value.toLocaleString('en-US') : ''), [value]);
+  const typed = Number(text.replace(/\D/g, ''));
+  const save = () => { if (typed !== value) onSet(typed); };
+  return <input inputMode="numeric" enterKeyHint="go" aria-label={label} placeholder={label} value={text} onBlur={save}
+    onKeyDown={(e) => { if (e.key === 'Enter') save(); }}
+    onChange={(e) => { const n = Number(e.target.value.replace(/\D/g, '').slice(0, 10)); setText(n ? n.toLocaleString('en-US') : ''); }} />;
+}
+
+function SellBand() {
+  const say = useSay();
   return (
-    <div className="space-y-3 max-w-md mx-auto">
-      <h2 className="text-xl font-black">Take your item down?</h2>
-      {state ? <p className="text-sm text-zinc-300">{state}</p> : <button type="button" className={primary} onClick={() => void remove()}>Yes, it is sold</button>}
-      <button type="button" className="w-full h-12 rounded-xl border border-white/15 font-bold" onClick={onDone}>Back to BOSS Buy</button>
-    </div>
+    <section className="m-band">
+      <div>
+        <h2>{say('Got something you don’t use?', 'Olina ekintu ky’otakozesa?')}</h2>
+        <p>{say('Someone may be looking for it.', 'Waliwo ayinza okuba ng’akinoonya.')}</p>
+        <ol>
+          <li>{say('Take a photo', 'Kuba ekifaananyi')}</li>
+          <li>{say('Put your price', 'Teekako ebbeeyi')}</li>
+          <li>{say('Buyers write to you on WhatsApp', 'Abaguzi bakuwandiikira ku WhatsApp')}</li>
+        </ol>
+        <Go to="/buy/sell" className="m-btn">{say('Sell it now', 'Kitunde kati')}</Go>
+      </div>
+      <img src="/market/seller.jpg" alt="" loading="lazy" width="390" height="611" />
+    </section>
   );
 }
 
-export function BuyPage() {
-  const [view, setView] = useState<'browse' | 'sell' | 'remove'>(() => (new URLSearchParams(window.location.search).get('remove') ? 'remove' : 'browse'));
-  const [code] = useState(() => new URLSearchParams(window.location.search).get('remove') || '');
-  const [items, setItems] = useState<BuyItem[] | null>(null);
-  const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<'all' | BuyItem['kind']>('all');
-
-  useEffect(() => {
-    document.title = 'BOSS Buy';
-    if (view !== 'browse') return;
-    fetch('/api/public/buy')
-      .then(async (res) => {
-        if (!res.ok) throw new Error(res.status === 404 ? 'BOSS Buy is not open yet.' : 'Could not load. Try again.');
-        setItems(((await res.json()) as { items: BuyItem[] }).items);
-        setError('');
-      })
-      .catch((e: Error) => setError(e.message || 'Could not load. Check your internet.'));
-  }, [view]);
-
-  const home = () => { window.history.replaceState(null, '', '/buy'); setView('browse'); };
-  const found = searchItems(items || [], query, kind);
-
+function Home({ items }: { items: BuyItem[] }) {
+  const say = useSay();
+  const newest = useMemo(() => mixed(items), [items]);
+  const shops = useMemo(() => shopsIn(items), [items]);
+  const [shown, setShown] = useState(12);
   return (
-    <main className="mx-auto max-w-2xl lg:max-w-5xl p-4 space-y-4 text-white">
-      <header className="flex items-center gap-3">
-        {view !== 'browse' && <button type="button" aria-label="Back" className="w-10 h-10 rounded-xl border border-white/15 flex items-center justify-center" onClick={home}><ArrowLeft className="w-4 h-4" aria-hidden="true" /></button>}
-        <h1 className="text-2xl font-black flex-1">BOSS <span className="text-gold-brand">Buy</span></h1>
-        {view === 'browse' && <button type="button" onClick={() => setView('sell')} className="h-10 px-3 rounded-xl bg-gold-brand text-black text-sm font-black flex items-center gap-1"><Plus className="w-4 h-4" aria-hidden="true" />Sell something</button>}
-      </header>
-      {view === 'sell' && <SellForm onDone={home} />}
-      {view === 'remove' && <RemoveMine code={code} onDone={home} />}
-      {view === 'browse' && (
-        <>
-          <label className="flex items-center gap-2 h-12 px-3 rounded-xl bg-[#171717]">
-            <Search className="w-4 h-4 text-zinc-500" aria-hidden="true" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search: fridge, Ntinda…" aria-label="Search BOSS Buy" className="flex-1 min-w-0 bg-transparent outline-none text-base" />
-          </label>
-          <div className="flex gap-2" role="group" aria-label="Who is selling">
-            {([['all', 'All'], ['shop', 'Shops'], ['person', 'People']] as const).map(([value, label]) => (
-              <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}
-                className={`h-9 px-4 rounded-full text-sm font-bold border ${kind === value ? 'bg-white text-black border-white' : 'border-white/15 text-zinc-300'}`}>{label}</button>
-            ))}
-          </div>
-          {error && <p className="py-8 text-center text-zinc-400">{error}</p>}
-          {!error && !items && <p className="py-8 text-center text-zinc-500">Loading…</p>}
-          {!error && items && found.length === 0 && <p className="py-8 text-center text-zinc-500">{items.length ? 'Nothing matches that.' : 'Nothing for sale yet.'}</p>}
-          <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">{found.map((item) => <Card key={`${item.kind}-${item.id}`} item={item} />)}</ul>
-          <p className="pt-4 pb-8 text-center text-xs text-zinc-500">You pay the seller directly. See the item before you pay. Never send money first.</p>
-        </>
+    <>
+      <section className="m-hero">
+        <div>
+          <h1>{say('What are you looking for?', 'Onoonya ki?')}</h1>
+          <p>{say('Buy from shops and people in Uganda.', 'Gula ku maduuka n’abantu mu Uganda.')}</p>
+          <SearchBox value="" />
+          <p className="m-sure"><BadgeCheck aria-hidden="true" />{say('We check everything people post.', 'Tukebera byonna abantu bye bateekako.')}</p>
+        </div>
+        <picture><source media="(max-width: 639px)" srcSet="/market/hero-phone.jpg" /><img src="/market/hero.jpg" alt="" width="497" height="452" /></picture>
+      </section>
+
+      <nav className="m-cats" aria-label={say('Kinds of things', 'Ebika by’ebintu')}>
+        {CATEGORIES.map(({ id, en, lu, Icon }) => <Go key={id} to={lookPath({ ...EVERYTHING, cat: id })}><span><Icon aria-hidden="true" /></span>{say(en, lu)}</Go>)}
+      </nav>
+
+      {newest.length > 0 ? (
+        <section className="m-wrap">
+          <header className="m-head"><h2>{say('Just in', 'Ebyakajja')}</h2><Go to="/buy/find">{say('See all', 'Laba byonna')}</Go></header>
+          <div className="m-grid">{newest.slice(0, shown).map((i) => <Card key={i.id} item={i} />)}</div>
+          {newest.length > shown && <button type="button" className="m-btn line m-more" onClick={() => setShown(shown + 12)}>{say('Show more', 'Laga ebirala')}</button>}
+        </section>
+      ) : (
+        <section className="m-wrap m-first">
+          <h2>{say('Be the first to sell here.', 'Beera asooka okutunda wano.')}</h2>
+          <p>{say('BOSS Buy has just opened, so buyers will see your item at the top.', 'BOSS Buy yaakaggulawo, ekintu kyo abaguzi kye banaasooka okulaba.')}</p>
+          <Go to="/buy/sell" className="m-btn dark">{say('Sell something', 'Tunda ekintu')}</Go>
+        </section>
       )}
-    </main>
+
+      {shops.length > 0 && (
+        <section className="m-wrap">
+          <header className="m-head"><h2>{say('Shops you can visit', 'Amaduuka g’osobola okukyalira')}</h2></header>
+          <div className="m-shops">{shops.map((s) => (
+            <a key={s.link} href={s.link}>
+              {s.items.some((i) => i.photo)
+                ? <span className="m-trio">{s.items.filter((i) => i.photo).slice(0, 3).map((i) => <span key={i.id}><Picture item={i} /></span>)}</span>
+                : <span className="m-sign"><Store aria-hidden="true" />{s.items.slice(0, 3).map((i) => i.name).join(', ')}</span>}
+              <b>{s.name}</b>
+              <small>{[s.place, say(`${s.items.length} ${s.items.length === 1 ? 'thing' : 'things'} to buy`, `ebintu ${s.items.length}`)].filter(Boolean).join(' · ')}</small>
+            </a>
+          ))}</div>
+        </section>
+      )}
+
+      <SellBand />
+
+      <section className="m-wrap m-safe">
+        <h2>{say('Don’t get cheated.', 'Tebakubba.')}</h2>
+        <ul>
+          <li><b>{say('We check what people post.', 'Tukebera abantu bye bateekako.')}</b>{say('We look at the photos and the seller’s WhatsApp number first.', 'Tusooka kukebera ebifaananyi ne nnamba y’omutunzi eya WhatsApp.')}</li>
+          <li><b>{say('Never send money first.', 'Tosooka kuweereza ssente.')}</b>{say('Pay when the item is in your hands.', 'Sasula ng’ekintu kiri mu mikono gyo.')}</li>
+          <li><b>{say('Meet where people are.', 'Musisinkane awali abantu.')}</b>{say('A shop, a stage or a petrol station in daytime.', 'Ku dduuka, ku siteegi oba ku ssundiro emisana.')}</li>
+          <li><b>{say('Test it before you pay.', 'Kigezese nga tonnasasula.')}</b>{say('Plug it in, switch it on, try it on.', 'Kisseeko amasannyalaze, kikoleeze, kyambale.')}</li>
+        </ul>
+      </section>
+
+      <section className="m-owner">
+        <div className="m-wrap">
+          <h2>{say('Do you own a shop?', 'Olina edduuka?')}</h2>
+          <p>{say('BOSS POS counts your sales and puts your products on BOSS Buy.', 'BOSS POS ebala by’otunda, n’eteeka ebintu byo ku BOSS Buy.')}</p>
+          <a className="m-btn dark" href="https://bosspos.imac.design">{say('See BOSS POS', 'Laba BOSS POS')}</a>
+        </div>
+      </section>
+    </>
   );
 }
+
+function Find({ items, look: now }: { items: BuyItem[]; look: Look }) {
+  const say = useSay();
+  const found = look(items, now);
+  const change = (part: Partial<Look>) => go(lookPath({ ...now, ...part }));
+  const cat = CATEGORIES.find((c) => c.id === now.cat);
+  const areas = useMemo(() => areasIn(items), [items]);
+  const narrowed = !!(now.area || now.min || now.max || now.kind !== 'all');
+  const title = now.q ? `“${now.q}”` : cat ? say(cat.en, cat.lu) : say('Everything', 'Byonna');
+  return (
+    <section className="m-wrap m-find">
+      <SearchBox value={now.q} keep={now} />
+      <div className="m-chips">
+        {CATEGORIES.map((c) => <button key={c.id} type="button" aria-pressed={now.cat === c.id} onClick={() => change({ cat: now.cat === c.id ? '' : c.id })}>{say(c.en, c.lu)}{now.cat === c.id && <X aria-hidden="true" />}</button>)}
+      </div>
+      <header className="m-head">
+        <h1>{title} <small>{found.length}</small></h1>
+        <div className="m-tools">
+          <select aria-label={say('Area', 'Ekitundu')} value={now.area} onChange={(e) => change({ area: e.target.value })}>
+            <option value="">{say('All areas', 'Ebitundu byonna')}</option>
+            {now.area && !areas.some((a) => a.id === now.area) && <option value={now.area}>{now.area}</option>}
+            {areas.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.n})</option>)}
+          </select>
+          <select aria-label={say('Who is selling', 'Ani atunda')} value={now.kind} onChange={(e) => change({ kind: e.target.value as Look['kind'] })}>
+            <option value="all">{say('Shops and people', 'Amaduuka n’abantu')}</option><option value="shop">{say('Shops', 'Amaduuka')}</option><option value="person">{say('People', 'Abantu')}</option>
+          </select>
+          <span className="m-range"><PriceBox value={now.min} label={say('From USh', 'Okuva USh')} onSet={(min) => change({ min })} />
+            <PriceBox value={now.max} label={say('To USh', 'Okutuuka USh')} onSet={(max) => change({ max })} /></span>
+          <select aria-label={say('Order', 'Ensengeka')} value={now.sort} onChange={(e) => change({ sort: e.target.value as Sort })}>
+            <option value="new">{say('Newest', 'Ebipya')}</option><option value="cheap">{say('Cheapest', 'Ebya layisi')}</option><option value="dear">{say('Highest price', 'Eby’ebbeeyi')}</option>
+          </select>
+        </div>
+      </header>
+      {found.length > 0
+        ? <div className="m-grid">{(now.sort === 'new' ? mixed(found) : found).map((i) => <Card key={i.id} item={i} />)}</div>
+        : narrowed ? (
+          <div className="m-empty">
+            <h2>{say('Nothing fits that.', 'Tewali kituukiridde.')}</h2>
+            <p>{say('Try another area or price.', 'Gezaako ekitundu oba ebbeeyi endala.')}</p>
+            <button type="button" className="m-btn" onClick={() => change({ area: '', min: 0, max: 0, kind: 'all' })}>{say('Clear area and price', 'Ggyako ekitundu n’ebbeeyi')}</button>
+          </div>
+        ) : (
+          <div className="m-empty">
+            <h2>{say('Nobody is selling that yet.', 'Tewali akitunda.')}</h2>
+            <p>{say('Do you have one? You would be the only seller.', 'Olina ekiri nga kyo? Ggwe wekka ajja okukitunda.')}</p>
+            <Go to="/buy/sell" className="m-btn">{say('Sell yours', 'Tunda ekikyo')}</Go>
+          </div>
+        )}
+    </section>
+  );
+}
+
+function Item({ item, items, lang }: { item: BuyItem; items: BuyItem[]; lang: Lang }) {
+  const say = useSay();
+  const pics = item.photos.length ? item.photos : item.photo ? [item.photo] : [];
+  const [at, setAt] = useState(0);
+  const number = shopWhatsApp(item.phone);
+  const others = items.filter((i) => i.id !== item.id);
+  const sameShop = (i: BuyItem) => !!i.shop && i.shop === item.shop;
+  const like = [...others.filter(sameShop), ...others.filter((i) => !sameShop(i) && categoryOf(i) === categoryOf(item))].slice(0, 4);
+  const link = `${window.location.origin}${itemPath(item)}`;
+  const share = () => shareLink(`${item.name}, ${money(item.price)}`, link);
+  return (
+    <>
+      <article className="m-item">
+        <div className="m-stage">
+          {pics.length ? <img key={pics[at]} src={pics[at]} alt={item.name} /> : <Picture item={item} big />}
+          {pics.length > 1 && <div className="m-thumbs">{pics.map((p, i) => <button key={p} type="button" aria-label={`${say('Photo', 'Ekifaananyi')} ${i + 1}`} aria-pressed={i === at} onClick={() => setAt(i)}><img src={p} alt="" /></button>)}</div>}
+        </div>
+        <div className="m-facts">
+          <p className="m-big">{item.from && <small>{say('From', 'Okuva ku')} </small>}{money(item.price)}</p>
+          <h1>{item.name}</h1>
+          <p className="m-bits">
+            {item.condition && <span>{item.condition === 'new' ? say('New', 'Kipya') : say('Used', 'Kikozeseddwako')}</span>}
+            {item.negotiable && <span>{say('You can bargain', 'Osobola okulamuza')}</span>}
+            {item.posted && <span>{posted(item.posted, lang)}</span>}
+          </p>
+          {item.details && <p className="m-details">{item.details}</p>}
+          <div className="m-seller">
+            <span>{item.kind === 'shop' ? <Store aria-hidden="true" /> : <UserRound aria-hidden="true" />}</span>
+            <div><b>{item.seller}</b><small><MapPin aria-hidden="true" />{item.place || (item.kind === 'shop' ? say('Shop', 'Dduuka') : '')}</small></div>
+            {item.shop && <a href={item.shop}>{say('Open the shop', 'Ggulawo edduuka')}</a>}
+          </div>
+          {item.checked && <p className="m-sure"><BadgeCheck aria-hidden="true" />{say('We checked this post and the seller’s number.', 'Twakebera ekintu kino ne nnamba y’omutunzi.')}</p>}
+          {number && (
+            <div className="m-act">
+              <a className="m-btn green" target="_blank" rel="noreferrer" href={askLink(number, item, lang, window.location.origin)}><WhatsAppIcon />{say('Ask on WhatsApp', 'Mubuuze ku WhatsApp')}</a>
+              {item.call && <a className="m-btn line" href={`tel:+${number}`} aria-label={say('Call', 'Muyite')}><Phone aria-hidden="true" /></a>}
+            </div>
+          )}
+          <p className="m-warn">{say('Never send money before you see the item.', 'Toweereza ssente nga tonnalaba kintu.')}</p>
+          <p className="m-small"><button type="button" onClick={share}><Share2 aria-hidden="true" />{say('Share', 'Gabana')}</button>
+            <a target="_blank" rel="noreferrer" href={`https://wa.me/${HELP}?text=${encodeURIComponent(`I want to report this on BOSS Buy: ${item.name}\n${link}`)}`}>{say('Something wrong? Tell us', 'Waliwo ekikyamu? Tubuulire')}</a></p>
+        </div>
+      </article>
+      {like.length > 0 && <section className="m-wrap"><header className="m-head"><h2>{say('You may also like', 'Laba na bino')}</h2></header><div className="m-grid">{like.map((i) => <Card key={i.id} item={i} />)}</div></section>}
+    </>
+  );
+}
+
+function App() {
+  const [lang, keep] = useState<Lang>(savedLang);
+  const [, moved] = useState(0);
+  const [items, setItems] = useState<BuyItem[] | null>(null);
+  const [error, setError] = useState<'' | 'closed' | 'offline'>('');
+  const setLang = (next: Lang) => { keep(next); try { localStorage.setItem('boss_buy_lang', next); } catch { /* private window */ } };
+  const say = (en: string, lu: string) => (lang === 'lu' ? lu : en);
+
+  const load = () => {
+    setError('');
+    fetch('/api/public/buy').then(async (res) => {
+      if (!res.ok) return setError(res.status === 404 ? 'closed' : 'offline');
+      setItems(((await res.json()) as { items: BuyItem[] }).items);
+    }).catch(() => setError('offline'));
+  };
+  useEffect(() => {
+    load();
+    const move = () => moved((n) => n + 1);
+    window.addEventListener('popstate', move);
+    return () => window.removeEventListener('popstate', move);
+  }, []);
+  useEffect(() => { document.documentElement.lang = lang === 'lu' ? 'lg' : 'en'; }, [lang]);
+
+  const path = window.location.pathname.replace(/\/$/, '');
+  const view = new URLSearchParams(window.location.search).get('remove') ? 'mine' : path.split('/')[2] || 'home';
+  const id = view === 'item' ? decodeURIComponent(path.split('/')[3] || '') : '';
+  const item = items?.find((i) => i.id === id);
+  useEffect(() => { document.title = item ? `${item.name}, ${money(item.price)} · BOSS Buy` : 'BOSS Buy: buy and sell in Uganda'; }, [item]);
+
+  const waiting = !items && !error && view !== 'sell' && view !== 'mine';
+  const body = () => {
+    if (view === 'sell') return <Sell />;
+    if (view === 'mine') return <MyItems />;
+    if (error) return (
+      <div className="m-empty"><h2>{error === 'closed' ? say('BOSS Buy is closed for now.', 'BOSS Buy ekyaggaddwa.') : say('No internet?', 'Tewali yintaneeti?')}</h2>
+        <button type="button" className="m-btn" onClick={load}>{say('Try again', 'Ddamu ogezeeko')}</button></div>
+    );
+    if (waiting) return <div className="m-wrap m-grid m-ghosts" aria-label={say('Loading', 'Birindirire')}>{Array.from({ length: 8 }, (_, i) => <span key={i} />)}</div>;
+    if (view === 'item') return item ? <Item key={item.id} item={item} items={items || []} lang={lang} />
+      : <div className="m-empty"><h2>{say('This item is gone.', 'Ekintu kino tekikyaliwo.')}</h2><p>{say('It was sold or its time ended.', 'Kyaguziddwa oba ekiseera kyakyo kyaggwaako.')}</p><Go to="/buy" className="m-btn">{say('See other things', 'Laba ebirala')}</Go></div>;
+    if (view === 'find') return <Find items={items || []} look={lookFrom(window.location.search)} />;
+    return <Home items={items || []} />;
+  };
+
+  return (
+    <LangContext.Provider value={{ lang, setLang }}>
+      <div className={`m-app v-${view}`}>
+        <header className="m-top"><div>
+          {view !== 'home' && <button type="button" className="m-back" aria-label={say('Back', 'Emabega')} onClick={() => (window.history.length > 1 ? window.history.back() : go('/buy'))}><ArrowLeft aria-hidden="true" /></button>}
+          <Go to="/buy" className="m-logo" label="BOSS Buy"><Logo /></Go>
+          <LangSwitch />
+          <Go to="/buy/mine" className="m-toplink">{say('My items', 'Ebyange')}</Go>
+          <Go to="/buy/sell" className="m-btn m-topsell">{say('Sell something', 'Tunda ekintu')}</Go>
+        </div></header>
+        <main>{body()}</main>
+        {view !== 'sell' && <footer className="m-foot"><Logo /><p>{say('By IMAC Technologies, Kyebando, Kampala', 'Ya IMAC Technologies, Kyebando, Kampala')}</p>
+          <p><a href={`https://wa.me/${HELP}`} target="_blank" rel="noreferrer">WhatsApp 0727 790 003</a> <a href="https://bosspos.imac.design/privacy.html">{say('Privacy', 'Ebyekyama')}</a></p></footer>}
+        {view !== 'sell' && view !== 'item' && <nav className="m-tabs" aria-label="BOSS Buy">
+          <Go to="/buy" className={view === 'home' ? 'on' : ''}><House aria-hidden="true" />{say('Home', 'Awaka')}</Go>
+          <Go to="/buy/sell" className="sell"><span><Plus aria-hidden="true" /></span>{say('Sell', 'Tunda')}</Go>
+          <Go to="/buy/mine" className={view === 'mine' ? 'on' : ''}><ShoppingBag aria-hidden="true" />{say('My items', 'Ebyange')}</Go>
+        </nav>}
+      </div>
+    </LangContext.Provider>
+  );
+}
+
+const root = document.getElementById('root');
+if (root) createRoot(root).render(<App />);
