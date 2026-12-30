@@ -756,7 +756,8 @@ export async function flushOutboxDetailed(): Promise<OutboxFlushReport> {
     try {
       const res = await fetchTimeout(`${BASE}${entry.path}`, {
         method: entry.method,
-        headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader() },
+        // A sale made with no network keeps the time it was sold, not the time it syncs.
+        headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader(), ...(isSale ? { 'X-Offline-Sale': '1' } : {}) },
         body: entry.body,
       }, WRITE_TIMEOUT_MS);
       if (res.ok) {

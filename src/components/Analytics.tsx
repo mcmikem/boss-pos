@@ -29,6 +29,7 @@ interface AnalyticsProps {
   onFixMany?: () => void;
   onAddCreditEat?: (e: CreditEat) => void | boolean | Promise<void | boolean>;
   creditBookName?: string;
+  lang?: unknown;
   debtAreas?: string[];
   sales: Sale[];
   expenses: Expense[];
@@ -92,6 +93,7 @@ export default function Analytics({
   creditEats = [],
   onPayCreditEat,
   onAddCreditEat,
+  lang,
   creditBookName = 'Credit book',
   debtAreas = [],
   phoneFor,
@@ -923,6 +925,7 @@ const colorsMap: { [key: string]: string } = {
               onPayCreditEat={onPayCreditEat}
               onAddCreditEat={onAddCreditEat}
               title={creditBookName}
+              lang={lang}
               areas={debtAreas}
               formatCurrency={formatCurrency}
               onPayCredit={onPayCredit}

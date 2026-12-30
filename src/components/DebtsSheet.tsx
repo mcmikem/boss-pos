@@ -6,11 +6,13 @@ import type { Sale, CreditPayment, CreditEat } from '../types';
 import { openCreditSales, type DebtPaymentMethod } from '../utils/creditSales';
 import { capFor, debtsByPerson, payOldestFirst, saveCap, type OpenDebt } from '../utils/debts';
 import { todayLocalKey } from '../utils/dates';
+import { pick } from '../utils/i18n';
 import { supplierWhatsAppUrl } from '../utils/suppliers';
 
 type Saved = void | boolean | Promise<void | boolean>;
 
 export interface DebtsProps {
+  lang?: unknown;
   title: string;
   sales: Sale[];
   creditPayments: CreditPayment[];
@@ -37,8 +39,9 @@ export function openDebts(sales: Sale[], creditPayments: CreditPayment[], credit
 
 const field = 'w-full h-12 bg-[#0A0A0A] border border-white/10 rounded-xl px-3 text-base text-white outline-none focus:border-gold-brand';
 
-export default function DebtsSheet({ title, sales, creditPayments, creditEats, onAddCreditEat, onPayCreditEat, onPayCredit, areas, area, hideTotal, formatCurrency, phoneFor, triggerToast, onClose }: DebtsProps & { onClose: () => void }) {
+export default function DebtsSheet({ lang, title, sales, creditPayments, creditEats, onAddCreditEat, onPayCreditEat, onPayCredit, areas, area, hideTotal, formatCurrency, phoneFor, triggerToast, onClose }: DebtsProps & { onClose: () => void }) {
   const people = useMemo(() => debtsByPerson(openDebts(sales, creditPayments, creditEats)), [sales, creditPayments, creditEats]);
+  const say = (en: string, lu: string) => pick(lang, en, lu);
   const [part, setPart] = useState(area || areas[0] || '');
   const [day, setDay] = useState(todayLocalKey());
   const [limit, setLimit] = useState('');
@@ -94,7 +97,7 @@ export default function DebtsSheet({ title, sales, creditPayments, creditEats, o
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-base font-black text-white uppercase tracking-wider">{title}</h2>
-            <p className="text-xs font-bold text-zinc-400">{people.length === 0 ? 'Nobody owes the shop' : `${people.length} ${people.length === 1 ? 'person owes' : 'people owe'}${hideTotal ? '' : ` ${formatCurrency(total)}`}`}</p>
+            <p className="text-xs font-bold text-zinc-400">{people.length === 0 ? say('Nobody owes the shop', 'Tewali abanjibwa') : `${people.length} ${people.length === 1 ? say('person owes', 'abanjibwa') : say('people owe', 'babanjibwa')}${hideTotal ? '' : ` ${formatCurrency(total)}`}`}</p>
           </div>
           <button onClick={onClose} aria-label="Close" className="touch-target p-2 text-zinc-400 hover:text-white cursor-pointer"><X className="w-5 h-5" /></button>
         </div>
@@ -102,20 +105,20 @@ export default function DebtsSheet({ title, sales, creditPayments, creditEats, o
         <div className="flex-1 min-h-0 overflow-y-auto space-y-2">
           {adding && onAddCreditEat && (
             <div className="rounded-2xl border border-gold-brand/30 p-3 space-y-2">
-              <input className={field} placeholder="Who?" aria-label="Who owes" value={name} onChange={e => setName(e.target.value)} autoFocus />
-              <input className={field} placeholder="What did they take?" aria-label="What they took" value={what} onChange={e => setWhat(e.target.value)} />
-              <input className={field} placeholder="How much?" aria-label="Amount owed" type="number" min="0" inputMode="numeric" value={owed} onChange={e => setOwed(e.target.value)} />
+              <input className={field} placeholder={say('Who?', 'Ani?')} aria-label="Who owes" value={name} onChange={e => setName(e.target.value)} autoFocus />
+              <input className={field} placeholder={say('What did they take?', 'Atutte ki?')} aria-label="What they took" value={what} onChange={e => setWhat(e.target.value)} />
+              <input className={field} placeholder={say('How much?', 'Ssente mmeka?')} aria-label="Amount owed" type="number" min="0" inputMode="numeric" value={owed} onChange={e => setOwed(e.target.value)} />
               {areas.length > 1 && (
                 <select className={field} aria-label="Part of the business" value={part} onChange={e => setPart(e.target.value)}>
                   {areas.map(x => <option key={x}>{x}</option>)}
                 </select>
               )}
               <div className="grid grid-cols-2 gap-2">
-                <label className="text-[11px] font-bold text-zinc-500">Date<input className={field} type="date" max={todayLocalKey()} value={day} onChange={e => setDay(e.target.value)} /></label>
-                <label className="text-[11px] font-bold text-zinc-500">Most they may owe<input className={field} type="number" min="0" inputMode="numeric" placeholder={capFor(name) ? String(capFor(name)) : 'No limit'} value={limit} onChange={e => setLimit(e.target.value)} /></label>
+                <label className="text-[11px] font-bold text-zinc-500">{say('Date', 'Olunaku')}<input className={field} type="date" max={todayLocalKey()} value={day} onChange={e => setDay(e.target.value)} /></label>
+                <label className="text-[11px] font-bold text-zinc-500">{say('Most they may owe', 'Ebbanja erisingayo')}<input className={field} type="number" min="0" inputMode="numeric" placeholder={capFor(name) ? String(capFor(name)) : 'No limit'} value={limit} onChange={e => setLimit(e.target.value)} /></label>
               </div>
               <button disabled={busy || !name.trim() || !what.trim() || !(Number(owed) > 0)} onClick={() => run(add)}
-                className="w-full h-12 rounded-xl bg-gold-brand text-black text-sm font-black uppercase tracking-wider disabled:opacity-40 cursor-pointer">Save debt</button>
+                className="w-full h-12 rounded-xl bg-gold-brand text-black text-sm font-black uppercase tracking-wider disabled:opacity-40 cursor-pointer">{say('Save debt', 'Tereka ebbanja')}</button>
             </div>
           )}
           {people.map(p => {
@@ -127,7 +130,7 @@ export default function DebtsSheet({ title, sales, creditPayments, creditEats, o
                   className="w-full flex items-center gap-3 p-3 text-left cursor-pointer">
                   <span className="flex-1 min-w-0">
                     <span className="block text-sm font-black text-white truncate">{p.name}</span>
-                    <span className="block text-[11px] font-bold text-zinc-500">{p.days > 0 ? `${p.days} days` : 'Today'} • {p.debts.length} {p.debts.length === 1 ? 'item' : 'items'}</span>
+                    <span className="block text-[11px] font-bold text-zinc-500">{p.days > 0 ? say(`${p.days} days`, `ennaku ${p.days}`) : say('Today', 'Leero')} • {p.debts.length} {p.debts.length === 1 ? say('item', 'ekintu') : say('items', 'ebintu')}</span>
                   </span>
                   <span className="text-sm font-black text-rose-400 tabular-nums whitespace-nowrap">{formatCurrency(p.total)}</span>
                   <ChevronDown className={`w-4 h-4 text-zinc-500 shrink-0 ${isOpen ? 'rotate-180' : ''}`} />
@@ -141,9 +144,9 @@ export default function DebtsSheet({ title, sales, creditPayments, creditEats, o
                     <DebtMethodPicker value={method} onChange={setMethod} />
                     <button disabled={busy || !(Number(amount) > 0) || Number(amount) > p.total}
                       onClick={() => pay(p.debts, Math.round(Number(amount)))}
-                      className="w-full h-12 rounded-xl bg-gold-brand text-black text-sm font-black uppercase tracking-wider disabled:opacity-40 cursor-pointer">Paid</button>
+                      className="w-full h-12 rounded-xl bg-gold-brand text-black text-sm font-black uppercase tracking-wider disabled:opacity-40 cursor-pointer">{say('Paid', 'Asasudde')}</button>
                     <a href={supplierWhatsAppUrl(phoneFor?.(p.name), msg) || `https://wa.me/?text=${encodeURIComponent(msg)}`} target="_blank" rel="noopener noreferrer"
-                      className="block text-center text-sm font-bold text-emerald-400 py-2">Remind on WhatsApp</a>
+                      className="block text-center text-sm font-bold text-emerald-400 py-2">{say('Remind on WhatsApp', 'Mujjukize ku WhatsApp')}</a>
                   </div>
                 )}
               </div>
@@ -152,7 +155,7 @@ export default function DebtsSheet({ title, sales, creditPayments, creditEats, o
         </div>
 
         {onAddCreditEat && <button onClick={() => setAdding(a => !a)} className="h-12 rounded-xl border border-white/10 text-sm font-black text-white uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2">
-          {!adding && <Plus className="w-4 h-4" />} {adding ? 'Cancel' : 'New debt'}
+          {!adding && <Plus className="w-4 h-4" />} {adding ? say('Cancel', 'Sazaamu') : say('New debt', 'Ebbanja eppya')}
         </button>}
       </div>
     </div>

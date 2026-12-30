@@ -154,6 +154,8 @@ export interface Sale {
   splitTenders?: SplitTender[]; // cash-like legs when paymentMethod is Split
   customerName?: string;
   discount?: number;
+  /** Written up later by a manager; keeps the day they chose. */
+  backdated?: boolean;
   notes?: string;
   staffName?: string;
   /** Cash the customer handed over, so the receipt can show the change. */

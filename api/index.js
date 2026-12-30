@@ -2661,7 +2661,20 @@ app.post('/api/sales', asHandler(async (req, res) => {
   }
   const serverNow = new Date().toISOString();
   const clientTs = s.timestamp && typeof s.timestamp === 'string' ? s.timestamp.slice(0, 30) : null;
-  const effectiveNotes = clientTs && clientTs !== serverNow ? `${notes || ''}${notes ? ' | ' : ''}clientTime:${clientTs}`.slice(0, 500) : notes;
+  // The server's clock stamps a sale, except when a manager says it is an old
+  // one being written up late. Never a day that has not happened yet.
+  let soldAt = serverNow;
+  if (s.backdated === true) {
+    if (!managerApproved) return res.status(403).json({ error: 'A manager must enter sales for a past day', code: MANAGER_REQUIRED_CODE });
+    const when = Date.parse(clientTs || '');
+    if (!Number.isFinite(when) || when > Date.now() + 60000) return res.status(400).json({ error: 'Pick a day that has already happened', code: 'INVALID_DATE' });
+    soldAt = new Date(when).toISOString();
+  } else if (req.get('x-offline-sale') === '1') {
+    // Sent late by a phone that was offline. Trusted for a week, no further.
+    const when = Date.parse(clientTs || '');
+    if (when <= Date.now() && when > Date.now() - 7 * 86400000) soldAt = new Date(when).toISOString();
+  }
+  const effectiveNotes = clientTs && clientTs !== soldAt ? `${notes || ''}${notes ? ' | ' : ''}clientTime:${clientTs}`.slice(0, 500) : notes;
   let orderNumber = s.orderNumber;
   if (!orderNumber || String(orderNumber).startsWith('Temp #')) orderNumber = `Order #${await nextOrderNumberValue()}`;
   if (String(orderNumber).startsWith('Temp #')) orderNumber = `Order #${await nextOrderNumberValue()}`;
@@ -2710,7 +2723,7 @@ app.post('/api/sales', asHandler(async (req, res) => {
           FROM credit_guard g
         ), ins AS (
           INSERT INTO sales (id,ordernumber,timestamp,items,subtotal,tax,total,paymentmethod,customername,discount,notes,branch,client_write_id,split,staffname,staff_id,actor_id,actor_name,actor_role,discount_approved,discount_approved_by,discount_approved_at,discount_reason,tendered_amount,payment_reference,idempotency_key,credit_due)
-          SELECT ${saleId},${orderNumber},${serverNow},${JSON.stringify(items)},${totals.subtotal},${serverTax},${totals.total},${payment.paymentMethod},${customerName},${totals.discount || null},${effectiveNotes},${branch},${cwid},${splitJson},${staffName},${staffId},${actor.id},${actor.name},${actor.role},${discountApproved},${discountApproved ? actor.id : null},${discountApproved ? serverNow : null},${discountApproved ? 'manager threshold approval' : null},${payment.tendered},${text(s.paymentReference, 120)},${idempotencyKey},${creditDue}
+          SELECT ${saleId},${orderNumber},${soldAt},${JSON.stringify(items)},${totals.subtotal},${serverTax},${totals.total},${payment.paymentMethod},${customerName},${totals.discount || null},${effectiveNotes},${branch},${cwid},${splitJson},${staffName},${staffId},${actor.id},${actor.name},${actor.role},${discountApproved},${discountApproved ? actor.id : null},${discountApproved ? serverNow : null},${discountApproved ? 'manager threshold approval' : null},${payment.tendered},${text(s.paymentReference, 120)},${idempotencyKey},${creditDue}
           WHERE NOT EXISTS (SELECT 1 FROM short_lines)
             AND (NOT ${isCreditSale} OR NOT EXISTS (SELECT 1 FROM credit_state) OR EXISTS (SELECT 1 FROM credit_state WHERE outstanding + ${totals.total} <= cap) OR ${creditOverride})
           ON CONFLICT (id) DO NOTHING
@@ -2753,7 +2766,7 @@ app.post('/api/sales', asHandler(async (req, res) => {
       const cheap = managerApproved ? [] : belowShelfPrice(items, productMap);
       if (cheap.length) await audit('sale.below_price', `${actor.name || staffName || 'Seller'}, ${orderNumber}: ${cheap.map((c) => `${c.name} at ${c.sold}, price ${c.shelf}`).join('; ')}`.slice(0, 400), actor, { saleId, branch, lines: cheap }, req.id);
       await audit('sale.create', `${orderNumber} (${payment.paymentMethod})`, actor, { saleId, branch, staffId, discount: totals.discount, lineDiscount, splitTenders: payment.splitTenders || [], stock: result.stock || [] }, req.id);
-      pushToSheet('sale', { id: saleId, orderNumber, timestamp: serverNow, items, subtotal: totals.subtotal, tax: serverTax, total: totals.total, paymentMethod: payment.paymentMethod, discount: totals.discount || null, staffName: staffName || null, branch }).catch(() => {});
+      pushToSheet('sale', { id: saleId, orderNumber, timestamp: soldAt, items, subtotal: totals.subtotal, tax: serverTax, total: totals.total, paymentMethod: payment.paymentMethod, discount: totals.discount || null, staffName: staffName || null, branch }).catch(() => {});
       maybeAutoBackup().catch(() => {});
       readEfrisConfig().then((cfg) => { if (cfg.enabled && cfg.autoIssue && cfg.mode !== 'off') issueEfrisForSale(saleId).catch(() => {}); }).catch(() => {});
       return res.json({ ...saved, stock: result.stock || [] });

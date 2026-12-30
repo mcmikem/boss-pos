@@ -7,7 +7,7 @@ import {
   Barcode, Wallet, ChefHat, ArrowRightLeft, Scissors, X, Palette, Zap, RotateCcw,
   CalendarCheck, Wrench, FileText, Star, Footprints, Ellipsis, Sunrise, Printer, Split, Flame,
   PauseCircle, ReceiptText } from 'lucide-react';
-import { Product, Sale, SaleItem, Expense, Quote, StoreSettings, ProductionRegister, WastageLog, SplitTender, Booking, RepairJob, SaleSaveResult, CreditEat, IngredientSource } from '../types';
+import { Product, Sale, SaleItem, Expense, Quote, StoreSettings, ProductionRegister, WastageLog, SplitTender, Booking, RepairJob, SaleSaveResult, CreditEat, IngredientSource, CreditPayment } from '../types';
 import { nextOrderNumber, quoteApi, bookingApi, repairJobApi, productionPlanApi } from '../api';
 import { reconcileCartPrices } from '../utils/cart';
 import { isLiveSale } from '../utils/saleStatus';
@@ -38,6 +38,9 @@ import { isOn } from '../utils/features';
 import { allowBatchToday, batchAllowedToday } from '../utils/batchAsk';
 import { findMissingProduction, openingForDay, leftoverFor, prevDayKey } from '../utils/cashflow';
 import { todayLocalKey } from '../utils/dates';
+import { moveToDay } from '../utils/redate';
+import { openDebts } from './DebtsSheet';
+import { debtsByPerson } from '../utils/debts';
 import { expiryStatus } from '../utils/dates';
 import { pushNotice, dayKeyOf } from '../utils/notifications';
 import { pastVisits, isRewardVisit, visitsToReward, clampPct, clampEveryN } from '../utils/loyalty';
@@ -115,6 +118,7 @@ function playChargeFeedback() {
 }
 
 interface SalesProps {
+  creditPayments?: CreditPayment[];
   products: Product[];
   onAddSale: (sale: Sale) => void | Promise<SaleSaveResult>;
   onUpdateProduct: (p: Product) => void | boolean | Promise<void | boolean>;
@@ -226,7 +230,7 @@ function cashChoices(total: number): number[] {
 }
 
 export default function Sales({
-  products, onAddSale, onUpdateProduct, formatCurrency, cart, setCart, triggerToast, settings, onAddExpense, canEditPrices, onRequestManagerSignIn, expenseCategories = ['Stock Purchase', 'Utilities', 'Labor', 'Rent', 'Transport', 'Supplies'], isQuickSale, setIsQuickSale,   categories, staffName, onSaveCustomProduct, onUndoSale, tillBranch, draftScope, cartDraftReady = false,   productionRegisters = [], onAddProduction, onDeleteProduction, salesHistory = [], wastageLogs = [], onGoToStock, onGoClose, hideProfit, creditEats = [], ingredientBudgetToday, onRecordIngredientTopUp, hideMoney = false, simple = false, onRequirePin, showTradeQuestion = false, onSaveTrades, onDismissTradeQuestion, availableDepartments = [],
+  products, onAddSale, onUpdateProduct, formatCurrency, cart, setCart, triggerToast, settings, onAddExpense, canEditPrices, onRequestManagerSignIn, expenseCategories = ['Stock Purchase', 'Utilities', 'Labor', 'Rent', 'Transport', 'Supplies'], isQuickSale, setIsQuickSale,   categories, staffName, onSaveCustomProduct, onUndoSale, tillBranch, draftScope, cartDraftReady = false,   productionRegisters = [], onAddProduction, onDeleteProduction, salesHistory = [], wastageLogs = [], onGoToStock, onGoClose, hideProfit, creditEats = [], creditPayments = [], ingredientBudgetToday, onRecordIngredientTopUp, hideMoney = false, simple = false, onRequirePin, showTradeQuestion = false, onSaveTrades, onDismissTradeQuestion, availableDepartments = [],
   customers = [], onSaveCustomer, onDeleteCustomer,
 }: SalesProps) {
   const effectiveDraftScope = useMemo<CheckoutDraftScope>(() => ({
@@ -545,6 +549,10 @@ export default function Sales({
   const catalog = products;
   // Checkout shows what every sale needs; everything else waits behind "More".
   const [showMore, setShowMore] = useState(false);
+  // A manager writing up old sales. Stays until changed, so a pile of them can
+  // be entered, and says so above the pay button the whole time.
+  const [saleDay, setSaleDay] = useState('');
+  const pastDay = canEditPrices && saleDay && saleDay < todayLocalKey() ? saleDay : '';
   useEffect(() => { if (cart.length === 0) setShowMore(false); }, [cart.length]);
 
   // The departments a shop ACTUALLY trades in. Every shop is handed all nine
@@ -1442,10 +1450,9 @@ export default function Sales({
       triggerToast(`Stock shortage — selling available only: ${oversold.join(', ')}`, 'error');
     }
 
-    // Smart guard: morning-make items (e.g. chapatis) need either today's batch
-    // or automatic leftover cover (yesterday's tray minus sold/expired). Only
-    // sales beyond opening + made − expired ask for clarity — the classic
-    // theft hole stays shut without nagging honest leftover sales.
+    // Morning-make items (e.g. chapatis) need either today's batch or leftover
+    // cover (yesterday's tray minus sold/expired). Selling beyond that is
+    // reported to the boss, which keeps the theft hole visible.
     try {
       const dayKey = todayLocalKey();
       let opening: Map<string, number> | undefined;
@@ -1466,32 +1473,17 @@ export default function Sales({
       );
       const allowed = batchAllowedToday(dayKey);
       const unasked = missing.filter(m => !allowed.has(m.productId));
-      if (unasked.length > 0) {
+      // Today's batch says nothing about a sale from an earlier day.
+      if (unasked.length > 0 && !pastDay) {
         const names = unasked.map(m => `${m.productName} ×${m.qtySold}`).join(', ');
-        const ok = await confirmDialog({
-          title: 'Sell beyond batch',
-          message: `Not covered by today's batch or automatic leftover: ${names}.\n\nLeftover carries automatically unless logged expired — so this is more than the tray holds, or an unlogged batch.\n\nSell anyway = flagged for the boss, and not asked again today • Log batch = add what was made first.`,
-          confirmLabel: 'Sell anyway',
-          cancelLabel: onAddProduction ? 'Log batch' : 'Cancel',
-        });
-        if (!ok) {
-          // Take them to the batch screen; the cart is kept for afterwards.
-          if (onAddProduction) {
-            setIsMobileCartOpen(false);
-            setIsQuickSale?.(false);
-            setSelectedCategory('Eatery');
-            setShowEateryHome(false);
-            setShowProduction(true);
-          }
-          triggerToast('Sale paused — log the batch, then sell', 'info');
-          return false;
-        }
+        // Never stop the sale: the boss is told, the seller is reminded, once a day.
+        triggerToast(`No batch logged today for ${unasked.map(m => m.productName).join(', ')}`, 'info');
         allowBatchToday(dayKey, unasked.map(m => m.productId));
         try {
           pushNotice(
             'no-production',
-            `Sold beyond batch + leftover: ${names}`,
-            `Seller ${staffName || 'unknown'} sold ${names} beyond today's batch and automatic leftover. Confirm the batch or check the tray.`,
+            `Sold more than was made: ${names}`,
+            `${staffName || 'Someone'} sold ${names}, more than today's batch and leftovers. Log the batch if it was made.`,
             `noprod:${todayLocalKey()}:${unasked.map(m => m.productId).join(',').slice(0, 80)}`,
             { action: { label: 'Log batch', tab: 'sales' } },
           );
@@ -1545,7 +1537,8 @@ export default function Sales({
       id: saleId,
       clientWriteId: recoverySale?.clientWriteId || `${saleId}:checkout`,
       orderNumber,
-      timestamp: recoverySale?.timestamp || new Date().toISOString(),
+      timestamp: recoverySale?.timestamp || (pastDay ? moveToDay(new Date().toISOString(), pastDay) : new Date().toISOString()),
+      backdated: recoverySale ? recoverySale.backdated : pastDay ? true : undefined,
       items: itemsToSell, subtotal: saleSubtotal, tax, total: saleTotal, paymentMethod,
       splitTenders,
       customerName: customerName.trim() || undefined,
@@ -1942,6 +1935,9 @@ export default function Sales({
     );
   };
 
+  const owesName = customerName.trim().toLowerCase();
+  const alreadyOwes = owesName ? debtsByPerson(openDebts(salesHistory, creditPayments, creditEats)).find(p => p.key === owesName)?.total || 0 : 0;
+
   const renderCustomerField = (listId: string, onDark: boolean, dense = false) => (
     <div className={`${dense ? 'space-y-1' : 'space-y-2'} ${onDark ? 'bg-[#141414]' : 'bg-[#0A0A0A]'} border border-white/5 p-3 rounded-2xl`}>
       {!dense && (
@@ -1954,6 +1950,9 @@ export default function Sales({
         aria-label={paymentMethod === 'Credit / Book' ? t(lang, 'customerName') : 'Customer name (optional)'}
         value={customerName} onChange={(e) => setCustomerName(e.target.value)}
         className={`w-full ${dense ? 'h-11' : 'h-11'} ${onDark ? 'bg-[#0A0A0A]' : 'bg-[#141414]'} border border-white/5 text-gold-light rounded-xl px-3 text-sm outline-none focus:border-gold-brand`} />
+      {paymentMethod === 'Credit / Book' && alreadyOwes > 0 && (
+        <p role="status" className="text-xs font-bold text-amber-300">Already owes {formatCurrency(alreadyOwes)}</p>
+      )}
       {showVipOffer && (
         <button type="button" onClick={applyVip}
           className={`w-full ${dense ? 'min-h-[44px]' : 'h-11'} rounded-xl bg-purple-950/40 border border-purple-600/50 text-purple-200 text-xs font-black uppercase tracking-wider hover:bg-purple-950/60 active:scale-[0.98] transition-all cursor-pointer`}>
@@ -2039,6 +2038,12 @@ export default function Sales({
           <Ellipsis className="w-4 h-4" aria-hidden="true" /> {showMore ? 'Less' : 'More'}
         </button>
       )}
+      {showMore && canEditPrices && !pastDay && (
+        <label className="block text-xs font-bold text-zinc-400">Sold on (for an old sale)
+          <input type="date" aria-label="Day of this sale" max={todayLocalKey()} value={saleDay || todayLocalKey()} onChange={(e) => setSaleDay(e.target.value)}
+            className="mt-1 w-full h-11 rounded-xl bg-[#0A0A0A] border border-white/10 px-3 text-base text-white" />
+        </label>
+      )}
       {showMore && canPayPart() && (
         <button type="button" onClick={() => setPayingPart(true)} className="w-full h-11 rounded-xl border border-white/10 text-sm font-bold text-zinc-200 cursor-pointer">Pay part</button>
       )}
@@ -2055,6 +2060,13 @@ export default function Sales({
     </div>
   );
 
+  const renderOldSale = () => pastDay ? (
+        <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-950/30 px-3 py-2">
+          <span className="text-sm font-black text-amber-300">Old sale: {pastDay.split('-').reverse().join('/')}</span>
+          <button type="button" onClick={() => setSaleDay('')} className="h-9 px-3 rounded-lg border border-amber-500/40 text-xs font-bold text-amber-200 cursor-pointer">Back to today</button>
+        </div>
+  ) : null;
+
   const renderCheckoutFooter = (onDark: boolean) => (
     <div className={`${onDark ? 'bg-[#141414]' : 'bg-[#0A0A0A]'} border-t border-white/5 pt-4 space-y-3 shrink-0`}>
       {discountNum > 0 && (
@@ -2070,6 +2082,7 @@ export default function Sales({
           <span className="text-xl font-black text-emerald-300 font-display tabular-nums">{formatCurrency(changeDue)}</span>
         </div>
       )}
+      {renderOldSale()}
       <button type="button" onClick={requestCompleteSale} disabled={isDisabled} title={isDisabled && disabledReason ? disabledReason : undefined}
         className={`tour-complete-sale w-full h-16 rounded-2xl text-xl font-black tracking-wide transition-all active:scale-[0.98] cursor-pointer ${isDisabled ? 'bg-zinc-800 text-zinc-600 opacity-50 cursor-not-allowed' : 'bg-gold-brand text-black shadow-[0_4px_15px_rgba(255,204,0,0.25)]'}`}>
         {cart.length === 0 ? t(lang, 'completeSale') : `✓ ${formatCurrency(total)} • ${paymentMethod === 'MTN MoMo' ? 'MTN' : paymentMethod === 'Airtel Money' ? 'Airtel' : paymentMethod === 'Credit / Book' ? t(lang, 'credit') : paymentMethod === 'Split' ? 'Split' : t(lang, 'cash')}`}
@@ -2930,6 +2943,7 @@ export default function Sales({
             </div>
             {/* Mistake 15 fix: CTA is refined (not shouting ALL-CAPS black) and
                 carries the total price — user knows what they pay before tapping. */}
+            {renderOldSale()}
             <button onClick={requestCompleteSale} disabled={isDisabled}
               className={`tour-complete-sale w-full h-14 rounded-2xl text-[15px] font-bold tracking-wide transition-all active:scale-[0.98] cursor-pointer ${
                 !isDisabled

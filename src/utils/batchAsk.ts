@@ -1,5 +1,5 @@
-// "Sell beyond batch" is asked once a day for each item. Asking on every sale
-// trained sellers to tap through it, and held up the queue.
+// "No batch logged" is raised once a day for each item. Saying it on every sale
+// trains sellers to ignore it.
 const KEY = 'boss_pos_batch_ok';
 
 export function batchAllowedToday(day: string): Set<string> {

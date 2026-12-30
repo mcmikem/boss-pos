@@ -8,7 +8,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 });
 
-describe('sell beyond batch', () => {
+describe('no batch logged', () => {
   it('remembers an allowed item for that day only', () => {
     allowBatchToday('2026-12-29', ['chapati']);
     expect(batchAllowedToday('2026-12-29').has('chapati')).toBe(true);

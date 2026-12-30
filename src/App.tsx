@@ -446,6 +446,12 @@ function BillingPanel({ formatCurrency, triggerToast }: {
   );
 }
 
+/** What a queued change is, in the shop's words rather than a web address. */
+const plainChange = (path: string): string => {
+  const kinds: [RegExp, string][] = [[/sales/, 'Sale'], [/expenses|stock-purchases/, 'Spending'], [/credit/, 'Debt'], [/products/, 'Item'], [/transfers|settlements|bank/, 'Money moved'], [/production|wastage/, 'Kitchen record'], [/settings/, 'Settings']];
+  return kinds.find(([re]) => re.test(path))?.[1] || 'Change';
+};
+
 export default function App() {  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const stored = localStorage.getItem(THEME_KEY);
@@ -3696,6 +3702,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
           })()}
           </div>
           <Sales 
+            creditPayments={creditPayments}
             products={products} onAddSale={handleAddSale}
             onUpdateProduct={handleUpdateProduct}
             formatCurrency={formatCurrency} cart={cart} setCart={setCart}
@@ -3859,6 +3866,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             onPayCreditEat={handlePayCreditEat}
             onAddCreditEat={handleAddCreditEat}
             creditBookName={settings.creditBookName || 'Credit book'}
+            lang={settings.language}
             debtAreas={registersSegments}
             momoTransfers={momoTransfers}
             customers={customers}
@@ -3892,6 +3900,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         return (
           <ErrorBoundary key="sales-fallback">
           <Sales 
+            creditPayments={creditPayments}
             products={products} onAddSale={handleAddSale}
             onUpdateProduct={handleUpdateProduct}
             formatCurrency={formatCurrency} cart={cart} setCart={setCart}
@@ -5592,7 +5601,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                 </div>
                 {outboxPreview.length > 0 && (
                   <div className="rounded-xl border border-amber-800/30 bg-amber-950/20 overflow-hidden">
-                    <div className="px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-amber-300 border-b border-amber-800/20">Sync items — {outboxCountsState.pending} pending · {outboxCountsState.failed} failed · {outboxCountsState.synced} synced</div>
+                    <div className="px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-amber-300 border-b border-amber-800/20">Sent from this phone — {outboxCountsState.pending} waiting · {outboxCountsState.failed} failed · {outboxCountsState.synced} sent</div>
                     <div className="divide-y divide-white/5 max-h-48 overflow-y-auto">
                       {outboxPreview.map((e) => {
                         const ageMins = Math.max(0, Math.round((Date.now() - (e.statusAt || e.queuedAt)) / 60000));
@@ -5602,9 +5611,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                           <div key={e.id} className="px-3 py-2 text-[10px] font-bold">
                             <div className="flex items-center gap-2">
                               <span className={`shrink-0 px-1.5 py-0.5 rounded uppercase text-[8px] font-black ${e.status === 'failed' ? 'bg-rose-950 text-rose-300 border border-rose-800' : e.status === 'synced' ? 'bg-emerald-950 text-emerald-300 border border-emerald-800' : 'bg-amber-950 text-amber-300 border border-amber-800'}`}>
-                                {e.status.replace('_', ' ')}
+                                {({ synced: 'sent', queued: 'waiting', blocked_auth: 'sign in' } as Record<string, string>)[e.status] || e.status.replace('_', ' ')}
                               </span>
-                              <span className="text-zinc-300 truncate min-w-0">{e.entityLabel || e.entityType || e.method} · {e.method} {e.path}</span>
+                              <span className="text-zinc-300 truncate min-w-0">{e.entityLabel || plainChange(e.path)}</span>
                               <span className="text-zinc-500 shrink-0 ml-auto">{age}</span>
                             </div>
                             {e.lastError && <p className="text-rose-300/80 mt-1 truncate">{e.lastError}</p>}
@@ -5623,7 +5632,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                       await dismissOutboxEntryAsync(oldest.id);
                       await refreshOutboxState();
                       triggerToast('Dismissed oldest sync item', 'info');
-                    }} className="w-full h-7 text-[9px] font-black uppercase tracking-wider text-amber-400 hover:bg-amber-950/40">Dismiss oldest pending</button>
+                    }} className="w-full h-7 text-[9px] font-black uppercase tracking-wider text-amber-400 hover:bg-amber-950/40">Drop the oldest waiting one</button>
                   </div>
                 )}
                 {syncReview.length > 0 && (

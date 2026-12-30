@@ -1448,7 +1448,7 @@ export default function CategoryRegister({
         <CloseDayFloor sales={sales} dayKey={todayKey} branch={branch} fmt={fmt} />
         {showDebts && (
           <DebtsSheet
-            title={creditBookName} hideTotal={blind} formatCurrency={fmt} phoneFor={phoneFor} triggerToast={triggerToast}
+            lang={lang} title={creditBookName} hideTotal={blind} formatCurrency={fmt} phoneFor={phoneFor} triggerToast={triggerToast}
             sales={sales} creditPayments={creditPayments} creditEats={creditEats}
             onAddCreditEat={onAddCreditEat} onPayCreditEat={onPayCreditEat} onPayCredit={onPayCredit}
             areas={segments} area={simpleArea || selected} onClose={() => setShowDebts(false)}

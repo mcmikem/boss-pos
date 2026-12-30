@@ -267,7 +267,7 @@ export default function Expenses({
                   <div className="h-2 bg-zinc-900 rounded-full overflow-hidden">
                     <div className={`h-full ${color} rounded-full transition-all`} style={{ width: `${barPct}%` }} />
                   </div>
-                  <p className="text-[10px] text-zinc-600 font-bold mt-0.5 uppercase">{cat.count} entry{cat.count !== 1 ? 's' : ''} • tap to {active ? 'show all' : 'filter'}</p>
+                  <p className="text-[10px] text-zinc-600 font-bold mt-0.5 uppercase">{cat.count} {cat.count === 1 ? 'entry' : 'entries'} • tap to {active ? 'show all' : 'filter'}</p>
                 </button>
               );
             })}
