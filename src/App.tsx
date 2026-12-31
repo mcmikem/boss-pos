@@ -5,7 +5,6 @@ import BulkFixModal, { type BulkKind } from './components/BulkFixModal';
 import { moveToDay } from './utils/redate';
 import { menuModeFor } from './utils/menuMode';
 import { lazyRetry } from './utils/lazyRetry';
-import FirstSaleTour from './components/FirstSaleTour';
 import CloseSettings from './components/CloseSettings';
 import { closeOptions } from './utils/closeOptions';
 import InstallApp from './components/InstallApp';
@@ -76,6 +75,7 @@ const HandoverPrompt = lazyRetry(() => import('./components/HandoverPrompt'));
 const CloseSummaryInbox = lazyRetry(() => import('./components/CloseSummaryInbox'));
 const CloseReminderBar = lazyRetry(() => import('./components/CloseReminderBar'));
 const Sales = lazyRetry(() => import('./components/Sales'));
+const FirstSaleTour = lazyRetry(() => import('./components/FirstSaleTour'));
 
 const THEMES_LIST: AppTheme[] = [
   { id: 'gold', name: 'Kampala Gold', brand: '#ffcc00', medium: '#f1c100', light: '#ffedc3' },
@@ -4364,6 +4364,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         // The guide is non-critical: if it ever throws, it dies silently and
         // the till keeps selling (the per-tab boundary would nuke the screen).
         <ErrorBoundary key="tour" fallback={<></>}>
+          <Suspense fallback={null}>
           <FirstSaleTour key={tourSession}
           lang={settings.language}
           onDone={() => setTourVisible(false)}
@@ -4374,6 +4375,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             salesCount: sales.length,
             activeTab,
           }} />
+          </Suspense>
         </ErrorBoundary>
       )}
 
