@@ -19,6 +19,7 @@ import { Store, Users, Database, ChevronDown } from 'lucide-react';
 import { Product, Sale, Expense, Supplier, SupplierPrice, StaffMember, SaleItem, AppTheme, StoreSettings, CreditPayment, CreditEat, ProductionRegister, WastageLog, MomoTransfer, EfrisConfig, SaleSaveResult } from './types';
 import { productApi, supplierApi, supplierPriceApi, staffApi, saleApi, expenseApi, settingsApi, sheetsApi, efrisApi, creditPaymentApi, creditEatApi, customerApi, productionRegisterApi, wastageLogApi, momoTransferApi,   authVerify, authStatus, authSetPin, authMigratePin, flushOutbox, flushOutboxDetailed, outboxCountAsync, outboxCountsAsync, listOutboxItemsAsync, clearOutboxAsync, dismissOutboxEntryAsync, retryOutboxEntry, exportApi, restoreApi, getAuthToken, getStaffToken, peekOutbox, readCached, bootApi, primeCache, revokeAllSessions, emitAuthRevoked, backupsApi, auditApi, reconcileApi, supportApi, closeSessionApi, markUnlocked, pendingCreditWrites,   handoverApi, closeSummaryApi, productionPlanApi, uploadImage, normalizeExpenses, ApiError, setStaffToken, backupRowTotal, backupTableRows, billingApi, redateApi, type BootData, type HandoverSummary, type CloseSummary, type AuditEntry, type OutboxEntry, type OutboxCounts, type OutboxFlushReport, type ReadyReport, type RestorePreflight, type BillingStatus, type ReconcileResult } from './api';
 import { logOutOfShop } from './components/AccountGate';
+import MainShopLogin from './components/MainShopLogin';
 import { shopId } from './utils/shopAccount';
 import { enrichProductsWithIcons } from './data/icons';
 import { saveProducts, loadProducts, clearProductsCache } from './utils/cache';
@@ -5473,6 +5474,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   Log out all devices
                 </button>
                 <p className="text-[10px] text-zinc-600">Use if a till is lost/stolen or shared. Ends the session everywhere instantly.</p>
+                <MainShopLogin />
                 {shopId() && (
                   <button onClick={async () => { if (!(await logOutOfShop())) triggerToast('Some sales are not sent yet. Connect to the internet first.', 'error'); }}
                     className="w-full h-10 border border-white/10 text-zinc-300 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer">

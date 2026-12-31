@@ -130,6 +130,8 @@ shopRouting.use(asHandler(async (req, res, next) => {
   if (!SHOP_ID.test(shopId)) return next();
   const account = await accountById(shopId);
   if (!account) return res.status(401).json({ error: 'This shop account was not found', code: 'NO_SHOP' });
+  // The shop that was here before sign-ups lives in the main database and is never billed.
+  if (account.main_db) return next();
   if (account.status === 'suspended') return res.status(403).json({ error: 'This shop is suspended — contact support.', code: 'SUSPENDED' });
   if (req.path.startsWith('/api/') && Date.now() > accessUntil(account) && !allowedWhenLapsed(req.path)) {
     return res.status(402).json({ error: 'Your free trial or payment has ended. Pay to continue.', code: 'PAYMENT_REQUIRED' });
@@ -143,7 +145,7 @@ shopRouting.get('/api/account/config', asHandler(async (req, res) => {
   let month = PRICE.month;
   if (signupEnabled()) {
     await initPromise;
-    const [{ n }] = await mainSql`SELECT COUNT(*)::int AS n FROM accounts`;
+    const [{ n }] = await mainSql`SELECT COUNT(*)::int AS n FROM accounts WHERE NOT main_db`;
     if (n < FOUNDING_SHOPS) month = PRICE.foundingMonth;
   }
   res.json({ enabled: signupEnabled(), trialDays: TRIAL_DAYS, month });
@@ -167,8 +169,8 @@ async function newPasswordHash(password) {
   return pinHashFormat(salt, await hashPinStrongRuntime(String(password), salt));
 }
 
-const sessionFor = async (account) => runInShop(account.id, async () => {
-  await ensureShopReady(account.id);
+const sessionFor = async (account) => runInShop(account.main_db ? '' : account.id, async () => {
+  if (!account.main_db) await ensureShopReady(account.id);
   return {
     shop: account.id,
     shopName: account.shop_name,
@@ -199,7 +201,7 @@ shopRouting.post('/api/account/signup', asHandler(async (req, res) => {
 
   const id = randomBytes(8).toString('hex');
   const now = new Date();
-  const [{ n }] = await mainSql`SELECT COUNT(*)::int AS n FROM accounts`;
+  const [{ n }] = await mainSql`SELECT COUNT(*)::int AS n FROM accounts WHERE NOT main_db`;
   const account = {
     id, shop_name: shopName, status: 'active', founding: n < FOUNDING_SHOPS,
     trial_ends_at: new Date(now.getTime() + TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString(), paid_until: null,
@@ -249,6 +251,44 @@ shopRouting.post('/api/account/login', asHandler(async (req, res) => {
   }
   await mainSql`DELETE FROM auth_attempts WHERE id=${`login:${phone}`} OR id=${`login:${attemptKey(clientIp(req))}`}`;
   res.json(await sessionFor(account));
+}));
+
+// The shop that used this server before sign-ups has a PIN but no account, so a
+// new or wiped phone could not reach it. Its manager, on a phone already signed
+// in, gives it a phone number and password here.
+const MAIN_UNTIL = '2099-12-31T00:00:00.000Z';
+
+function requireMainShop(req, res, next) {
+  if (currentShop()) return res.status(404).json({ error: 'Not found' });
+  next();
+}
+
+shopRouting.get('/api/account/main', requireAuth, requireMainShop, requireManager, asHandler(async (req, res) => {
+  await initPromise;
+  const [account] = await mainSql`SELECT phone FROM accounts WHERE main_db`;
+  res.json({ phone: account?.phone || '' });
+}));
+
+shopRouting.post('/api/account/main', requireAuth, requireMainShop, requireManager, asHandler(async (req, res) => {
+  await initPromise;
+  const phone = accountPhone(req.body?.phone);
+  const password = String(req.body?.password || '');
+  if (!phone) return res.status(400).json({ error: 'Enter a Ugandan phone number, like 0772 123456' });
+  if (password.length < 6 || password.length > 100) return res.status(400).json({ error: 'The password needs at least 6 characters' });
+  const [mine] = await mainSql`SELECT id FROM accounts WHERE main_db`;
+  const [taken] = await mainSql`SELECT id FROM accounts WHERE phone=${phone} AND NOT main_db`;
+  if (taken) return res.status(409).json({ error: 'That phone number already has another account.' });
+  const hash = await newPasswordHash(password);
+  if (mine) {
+    await mainSql`UPDATE accounts SET phone=${phone}, password_hash=${hash} WHERE id=${mine.id}`;
+    accountCache.delete(mine.id);
+  } else {
+    const [name] = await mainSql`SELECT value FROM settings WHERE key='shopName'`;
+    await mainSql`INSERT INTO accounts (id, phone, password_hash, shop_name, business, status, founding, created_at, trial_ends_at, paid_until, main_db)
+      VALUES (${randomBytes(8).toString('hex')}, ${phone}, ${hash}, ${name?.value || 'My Shop'}, 'shop', 'active', false, ${new Date().toISOString()}, ${MAIN_UNTIL}, ${MAIN_UNTIL}, true)`;
+  }
+  await audit('account.main', `Set the phone and password log in for ${phone}`, await requestActor(req));
+  res.json({ phone });
 }));
 
 // The lock screen needs these before anyone can sign in to the till. The shop
@@ -955,6 +995,7 @@ async function initDB() {
       shop_name TEXT NOT NULL, business TEXT NOT NULL DEFAULT 'shop', status TEXT NOT NULL DEFAULT 'active',
       founding BOOLEAN NOT NULL DEFAULT false, created_at TEXT NOT NULL, trial_ends_at TEXT NOT NULL, paid_until TEXT
     )`;
+    await sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS main_db BOOLEAN NOT NULL DEFAULT false`;
   }
   // Ensure tenant record exists (idempotent)
   const tenantId = process.env.APP_TENANT_ID || 'imac-default';
@@ -2031,7 +2072,8 @@ app.get('/uploads/:file', asHandler(async (req, res) => {
 const shopItems = registerShopPagePublic(app, {
   sql, mainSql, asHandler,
   openShop: async (shopId, serve) => {
-    if (!shopId) return serve(!signupEnabled());
+    // No id means the shop in the main database, with or without sign-ups.
+    if (!shopId) return serve(true);
     const account = signupEnabled() && SHOP_ID.test(shopId) ? await accountById(shopId) : null;
     if (!account || account.status === 'suspended' || Date.now() > accessUntil(account)) return serve(false);
     await ensureShopReady(shopId);

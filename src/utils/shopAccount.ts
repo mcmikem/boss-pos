@@ -33,3 +33,12 @@ export function installShopFetch(): void {
     return res;
   };
 }
+
+/** Read by AccountGate: 'off' means this phone opens straight on the till. */
+export const MODE_KEY = 'boss_pos_signup';
+
+/**
+ * A phone signed in without a shop id is on the shop that was here before
+ * sign-ups. It must keep opening on its PIN screen after they are switched on.
+ */
+export const rememberMainShop = () => { if (!shopId()) write(MODE_KEY, 'off'); };

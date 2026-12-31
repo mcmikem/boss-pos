@@ -2,7 +2,7 @@
 // A single-shop install passes straight through to the till.
 import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { getAuthToken, setAuthToken, setStaffToken } from '../api';
-import { PAYMENT_EVENT, accessUntil, rememberAccessUntil, saveShop, shopId } from '../utils/shopAccount';
+import { MODE_KEY, PAYMENT_EVENT, accessUntil, rememberAccessUntil, rememberMainShop, saveShop, shopId } from '../utils/shopAccount';
 import { clearShopData } from '../utils/shopData';
 import { FRESH_KEY } from '../utils/freshSignIn';
 import { askWelcome } from './Welcome';
@@ -10,7 +10,7 @@ import { savedLuganda, saveLuganda } from '../utils/signupLang';
 import { signal } from '../utils/feedback';
 import { pinProblem, serverMessage, phoneProblem } from '../utils/signupCheck';
 
-const MODE_KEY = 'boss_pos_signup';
+const SITE = 'https://bosspos.imac.design';
 const BUSINESSES = [
   ['chapati', '🫓', 'Chapati / rolex', 'Chapati / rolex'], ['eatery', '☕', 'Snacks / eatery', 'Emmere ey’amangu'],
   ['restaurant', '🍲', 'Restaurant', 'Ekirabo ky’emmere'], ['shop', '🛒', 'Shop', 'Edduuka'],
@@ -174,6 +174,14 @@ function SignIn({ month }: { month?: number }) {
           </label>
         )}
         {error && <p role="alert" className="text-sm font-bold text-rose-400">{error}</p>}
+        {signingUp && step === 3 && (
+          <p className="text-sm text-zinc-400 text-center">
+            {say('By starting you agree to our ', 'Bw’otandika, okkiriza ')}
+            <a className="underline text-white" href={`${SITE}/terms`} target="_blank" rel="noopener noreferrer">{say('terms', 'amateeka gaffe')}</a>
+            {say(' and ', ' n’')}
+            <a className="underline text-white" href={`${SITE}/privacy`} target="_blank" rel="noopener noreferrer">{say('privacy policy', 'enkola y’ebyama')}</a>.
+          </p>
+        )}
         <button className={primary} disabled={busy}>
           {busy ? (signingUp ? say('Opening your shop…', 'Tuggulawo edduuka lyo…') : say('Please wait…', 'Lindako…'))
             : !signingUp ? say('Log in', 'Yingira') : step === 2 ? say('Next', 'Weeyongereyo') : say('Start free', 'Tandika ku bwereere')}
@@ -287,7 +295,12 @@ export async function logOutOfShop(): Promise<boolean> {
 
 export default function AccountGate({ children }: { children: ReactNode }) {
   // A till that is already signed in on a single-shop install never waits.
-  const known = () => (shopId() || getAuthToken() || localStorage.getItem(MODE_KEY) === 'off' ? 'app' : 'checking');
+  // A phone that has never signed in asks the server again each time, so it
+  // is offered sign-up once that is switched on.
+  const known = () => {
+    if (getAuthToken()) rememberMainShop();
+    return shopId() || getAuthToken() || localStorage.getItem(MODE_KEY) === 'off' ? 'app' : 'checking';
+  };
   const [mode, setMode] = useState<'checking' | 'app' | 'auth'>(known);
   const [status, setStatus] = useState<Status | null>(null);
   const [until, setUntil] = useState(accessUntil);
@@ -313,7 +326,6 @@ export default function AccountGate({ children }: { children: ReactNode }) {
     call<{ enabled: boolean; month?: number }>('config')
       .then(({ enabled, month }) => {
         setMonth(month);
-        if (!enabled) localStorage.setItem(MODE_KEY, 'off');
         setMode(enabled ? 'auth' : 'app');
       })
       .catch(() => setMode('app'));

@@ -24,6 +24,7 @@ export const productionPlanApi = {
 import type { CustomerProfile } from './utils/customers';
 import { collectPendingCreditWrites, emptyPendingCreditWrites, type PendingCreditWrites } from './utils/creditHold';
 import { stashSyncReview } from './utils/syncReview';
+import { rememberMainShop } from './utils/shopAccount';
 
 // Expense rows may carry `items` as a JSON string (server TEXT column) or as
 // an array (optimistic echo / cache). Normalize to an array so receipts can
@@ -228,6 +229,7 @@ export function readCached<T>(path: string): T | null {
 }
 
 export function setAuthToken(token: string | null): void {
+  if (token) rememberMainShop();
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
     else localStorage.removeItem(TOKEN_KEY);
@@ -299,7 +301,7 @@ let consecutiveAuthFailures = 0;
 // The staff token wins when present: it is the more specific credential and
 // carries the role the server authorises against. A till token on its own is
 // the legacy single-seller case.
-function getAuthHeader(): string {
+export function getAuthHeader(): string {
   const t = getStaffToken() || getAuthToken();
   return t ? `Bearer ${t}` : '';
 }
