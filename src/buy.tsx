@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowLeft, BadgeCheck, House, MapPin, Phone, Plus, Search, Share2, ShoppingBag, Store, UserRound, X } from 'lucide-react';
 import { shopWhatsApp } from './utils/shopPage';
-import { areasIn, askLink, categoryOf, EVERYTHING, itemPath, look, mixed, money, posted, shopsIn, type BuyItem, type Lang, type Look, type Sort } from './market/items';
+import { areasIn, askLink, categoryOf, EVERYTHING, itemPath, look, mixed, posted, priceText, shopsIn, type BuyItem, type Lang, type Look, type Sort } from './market/items';
 import { Card, CATEGORIES, Go, go, HELP, LangContext, LangSwitch, Logo, Picture, savedLang, useSay, WhatsAppIcon } from './market/ui';
 import { MyItems, Sell } from './market/Sell';
 import './market/market.css';
@@ -76,17 +76,27 @@ function SellBand() {
   );
 }
 
+function Shelf({ title, all, items }: { title: string; all: string; items: BuyItem[] }) {
+  const say = useSay();
+  return (
+    <section className="m-wrap">
+      <header className="m-head"><h2>{title}</h2><Go to={all}>{say('See all', 'Laba byonna')}</Go></header>
+      <div className="m-grid">{items.slice(0, 8).map((i) => <Card key={i.id} item={i} />)}</div>
+    </section>
+  );
+}
+
 function Home({ items }: { items: BuyItem[] }) {
   const say = useSay();
-  const newest = useMemo(() => mixed(items), [items]);
+  const people = items.filter((i) => i.kind === 'person');
+  const fromShops = mixed(items.filter((i) => i.kind === 'shop'));
   const shops = useMemo(() => shopsIn(items), [items]);
-  const [shown, setShown] = useState(12);
   return (
     <>
       <section className="m-hero">
         <div>
           <h1>{say('What are you looking for?', 'Onoonya ki?')}</h1>
-          <p>{say('Buy from shops and people in Uganda.', 'Gula ku maduuka n’abantu mu Uganda.')}</p>
+          <p>{say('Used things from people. Goods from local shops.', 'Ebikozeseddwako okuva mu bantu. Ebyamaguzi okuva mu maduuka.')}</p>
           <SearchBox value="" />
           <p className="m-sure"><BadgeCheck aria-hidden="true" />{say('We check everything people post.', 'Tukebera byonna abantu bye bateekako.')}</p>
         </div>
@@ -97,12 +107,11 @@ function Home({ items }: { items: BuyItem[] }) {
         {CATEGORIES.map(({ id, en, lu, Icon }) => <Go key={id} to={lookPath({ ...EVERYTHING, cat: id })}><span><Icon aria-hidden="true" /></span>{say(en, lu)}</Go>)}
       </nav>
 
-      {newest.length > 0 ? (
-        <section className="m-wrap">
-          <header className="m-head"><h2>{say('Just in', 'Ebyakajja')}</h2><Go to="/buy/find">{say('See all', 'Laba byonna')}</Go></header>
-          <div className="m-grid">{newest.slice(0, shown).map((i) => <Card key={i.id} item={i} />)}</div>
-          {newest.length > shown && <button type="button" className="m-btn line m-more" onClick={() => setShown(shown + 12)}>{say('Show more', 'Laga ebirala')}</button>}
-        </section>
+      {items.length > 0 ? (
+        <>
+          {people.length > 0 && <Shelf title={say('People are selling', 'Abantu bye batunda')} all={lookPath({ ...EVERYTHING, kind: 'person' })} items={people} />}
+          {fromShops.length > 0 && <Shelf title={say('Shops are selling', 'Amaduuka bye gatunda')} all={lookPath({ ...EVERYTHING, kind: 'shop' })} items={fromShops} />}
+        </>
       ) : (
         <section className="m-wrap m-first">
           <h2>{say('Be the first to sell here.', 'Beera asooka okutunda wano.')}</h2>
@@ -120,7 +129,7 @@ function Home({ items }: { items: BuyItem[] }) {
                 ? <span className="m-trio">{s.items.filter((i) => i.photo).slice(0, 3).map((i) => <span key={i.id}><Picture item={i} /></span>)}</span>
                 : <span className="m-sign"><Store aria-hidden="true" />{s.items.slice(0, 3).map((i) => i.name).join(', ')}</span>}
               <b>{s.name}</b>
-              <small>{[s.place, say(`${s.items.length} ${s.items.length === 1 ? 'thing' : 'things'} to buy`, `ebintu ${s.items.length}`)].filter(Boolean).join(' · ')}</small>
+              <small>{[s.place, say(`${s.items.length} ${s.items.length === 1 ? 'thing' : 'things'} to see`, `ebintu ${s.items.length}`)].filter(Boolean).join(' · ')}</small>
             </a>
           ))}</div>
         </section>
@@ -140,8 +149,8 @@ function Home({ items }: { items: BuyItem[] }) {
 
       <section className="m-owner">
         <div className="m-wrap">
-          <h2>{say('Do you own a shop?', 'Olina edduuka?')}</h2>
-          <p>{say('BOSS POS counts your sales and puts your products on BOSS Buy.', 'BOSS POS ebala by’otunda, n’eteeka ebintu byo ku BOSS Buy.')}</p>
+          <h2>{say('Do you own a shop or do a trade?', 'Olina edduuka oba omulimu?')}</h2>
+          <p>{say('With BOSS POS you get your own page here, with your products and the work you do.', 'BOSS POS ekuwa omuko gwo wano, n’ebintu byo n’emirimu gy’okola.')}</p>
           <a className="m-btn dark" href="https://bosspos.imac.design">{say('See BOSS POS', 'Laba BOSS POS')}</a>
         </div>
       </section>
@@ -209,7 +218,7 @@ function Item({ item, items, lang }: { item: BuyItem; items: BuyItem[]; lang: La
   const sameShop = (i: BuyItem) => !!i.shop && i.shop === item.shop;
   const like = [...others.filter(sameShop), ...others.filter((i) => !sameShop(i) && categoryOf(i) === categoryOf(item))].slice(0, 4);
   const link = `${window.location.origin}${itemPath(item)}`;
-  const share = () => shareLink(`${item.name}, ${money(item.price)}`, link);
+  const share = () => shareLink(`${item.name}, ${priceText(item.price, lang)}`, link);
   return (
     <>
       <article className="m-item">
@@ -218,7 +227,7 @@ function Item({ item, items, lang }: { item: BuyItem; items: BuyItem[]; lang: La
           {pics.length > 1 && <div className="m-thumbs">{pics.map((p, i) => <button key={p} type="button" aria-label={`${say('Photo', 'Ekifaananyi')} ${i + 1}`} aria-pressed={i === at} onClick={() => setAt(i)}><img src={p} alt="" /></button>)}</div>}
         </div>
         <div className="m-facts">
-          <p className="m-big">{item.from && <small>{say('From', 'Okuva ku')} </small>}{money(item.price)}</p>
+          <p className="m-big">{item.from && <small>{say('From', 'Okuva ku')} </small>}{priceText(item.price, lang)}</p>
           <h1>{item.name}</h1>
           <p className="m-bits">
             {item.condition && <span>{item.condition === 'new' ? say('New', 'Kipya') : say('Used', 'Kikozeseddwako')}</span>}
@@ -275,7 +284,7 @@ function App() {
   const view = new URLSearchParams(window.location.search).get('remove') ? 'mine' : path.split('/')[2] || 'home';
   const id = view === 'item' ? decodeURIComponent(path.split('/')[3] || '') : '';
   const item = items?.find((i) => i.id === id);
-  useEffect(() => { document.title = item ? `${item.name}, ${money(item.price)} · BOSS Buy` : 'BOSS Buy: buy and sell in Uganda'; }, [item]);
+  useEffect(() => { document.title = item ? `${item.name}, ${priceText(item.price, lang)} · BOSS Buy` : 'BOSS Buy: buy and sell in Uganda'; }, [item, lang]);
 
   const waiting = !items && !error && view !== 'sell' && view !== 'mine';
   const body = () => {

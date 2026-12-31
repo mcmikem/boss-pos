@@ -711,7 +711,7 @@ const colorsMap: { [key: string]: string } = {
             {showSuppliers ? 'Suppliers' : 'Reports'}
           </h2>
           <p className="text-xs text-zinc-500 font-bold">
-            {showSuppliers ? 'Manage your suppliers' : 'What sold, profit & expenses'}
+            {showSuppliers ? 'Manage your suppliers' : isManager ? 'What sold, profit & expenses' : 'What sold & expenses'}
           </p>
         </div>
         <div className="flex flex-wrap gap-2 shrink-0">
@@ -899,7 +899,7 @@ const colorsMap: { [key: string]: string } = {
       ) : (
         <>
           <Dashboard
-            full={showMore}
+            full={showMore} hideProfit={!isManager}
             sales={sales} expenses={expenses} products={products}
             formatCurrency={formatCurrency} onNavigate={onNavigate}
             onShowAllReports={() => {
@@ -944,7 +944,7 @@ const colorsMap: { [key: string]: string } = {
               <Info className="w-5 h-5 text-gold-brand mt-0.5 shrink-0" />
               <div className="flex-1">
                 <p className="text-xs font-black text-white uppercase tracking-wider">How to read this</p>
-                <p className="text-xs text-zinc-400 mt-1 leading-relaxed font-bold">Money In = all sales. Profit Left = after stock costs + expenses. Tap Daily / Weekly / Monthly above, then tap a day below to see its sales & expenses. Green = you kept money.</p>
+                <p className="text-xs text-zinc-400 mt-1 leading-relaxed font-bold">Money In = all sales. {isManager ? 'Profit Left = after stock costs + expenses. ' : ''}Tap Daily / Weekly / Monthly above, then tap a day below to see its sales & expenses. Green = you kept money.</p>
               </div>
               <button onClick={() => { try { localStorage.setItem('boss_reports_help_seen','1'); } catch {}; setShowHelp(false); }} className="text-zinc-500 hover:text-white p-1.5 rounded-lg hover:bg-white/5 transition-colors" aria-label="Dismiss help"><X className="w-4 h-4" /></button>
             </div>
@@ -969,7 +969,7 @@ const colorsMap: { [key: string]: string } = {
             )}
           </nav>
 
-          {lossProducts.length > 0 && (
+          {isManager && lossProducts.length > 0 && (
             <section className="bg-rose-950/20 border border-rose-500/20 p-4 rounded-2xl flex items-start gap-3">
               <AlertOctagon className="w-5 h-5 text-rose-500 shrink-0 mt-0.5 animate-pulse" />
               <div>
@@ -995,7 +995,7 @@ const colorsMap: { [key: string]: string } = {
               .filter(item => !item.isLossProduct && item.margin > 0 && item.margin < 20 && !item.product.isService && item.product.stockQty > 0)
               .sort((a, b) => a.margin - b.margin)
               .slice(0, 8);
-            if (thin.length === 0) return null;
+            if (!isManager || thin.length === 0) return null;
             return (
               <section className="bg-amber-950/20 border border-amber-600/25 p-4 rounded-2xl">
                 <h4 className="text-sm font-black text-amber-300 uppercase tracking-wider font-display">
@@ -1040,7 +1040,7 @@ const colorsMap: { [key: string]: string } = {
                 <p className="text-xs text-emerald-400 font-bold uppercase mt-1 truncate tabular-nums">VAT inside: {formatCurrency(displayVat)}</p>
               )}
             </div>
-            <div className="boss-card p-5 flex flex-col justify-between min-h-32 min-w-0" title="What's left after stock costs, expenses and design costs. Green = profit, red = loss.">
+            {isManager && <div className="boss-card p-5 flex flex-col justify-between min-h-32 min-w-0" title="What's left after stock costs, expenses and design costs. Green = profit, red = loss.">
               <MoneyHero
                 label="Profit Left"
                 value={noCosts ? '—' : formatCurrency(displayNetProfit)}
@@ -1084,7 +1084,7 @@ const colorsMap: { [key: string]: string } = {
                   </div>
                 </details>
               )}
-            </div>
+            </div>}
           </div>
 
           {(() => {
@@ -1115,7 +1115,7 @@ const colorsMap: { [key: string]: string } = {
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-xs font-bold text-zinc-300 uppercase tracking-widest">Sales Over Time</h3>
               <div className="flex items-center gap-2">
-                {timeFilter !== 'Daily' && (
+                {isManager && timeFilter !== 'Daily' && (
                   <div className="flex bg-[#0A0A0A] rounded-lg border border-white/5 overflow-hidden">
                     {(['revenue', 'profit'] as const).map(m => (
                       <button key={m} onClick={() => setChartMetric(m)}

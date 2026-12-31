@@ -1,5 +1,6 @@
 // Admin → Boss Buy: nothing a person posts shows until it is approved here.
 import { useCallback, useEffect, useState } from 'react';
+import AdminPostListing from './AdminPostListing';
 
 interface Listing { id: string; name: string; price: number; place: string; seller: string; phone: string; details: string; photo: string; photos: number; category: string; condition: string; phone_ok: boolean; status: 'waiting' | 'approved' }
 
@@ -39,6 +40,7 @@ export default function AdminListings({ token }: { token: string }) {
   if (!data.open) return <p className="text-zinc-500 text-sm">BOSS Buy is switched off on this server.</p>;
   return (
     <div className="space-y-2">
+      <AdminPostListing token={token} onPosted={() => void load()} />
       {error && <p className="text-rose-400 text-sm">{error}</p>}
       {data.listings.length === 0 && <p className="text-zinc-500 text-sm">Nothing posted yet.</p>}
       {data.listings.map((l) => (

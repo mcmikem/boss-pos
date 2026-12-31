@@ -7,6 +7,8 @@ import { clearShopData } from '../utils/shopData';
 import { FRESH_KEY } from '../utils/freshSignIn';
 import { askWelcome } from './Welcome';
 import { savedLuganda, saveLuganda } from '../utils/signupLang';
+import { signal } from '../utils/feedback';
+import { pinProblem, serverMessage, phoneProblem } from '../utils/signupCheck';
 
 const MODE_KEY = 'boss_pos_signup';
 const BUSINESSES = [
@@ -62,15 +64,31 @@ function SignIn({ month }: { month?: number }) {
   );
   const [signingUp, setSigningUp] = useState(true);
   const [form, setForm] = useState({ phone: '', password: '', shopName: '', business: '', pin: '' });
+  // Step 2 is the shop and its number, step 3 the two secrets.
+  const [step, setStep] = useState<2 | 3>(2);
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
+  const set = (key: keyof typeof form) => (value: string) => { setError(''); setForm((f) => ({ ...f, [key]: value })); };
 
+  const fail = (message: string) => { signal('error'); setError(message); };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setError('');
+    const phoneWrong = phoneProblem(form.phone, lg);
+    if ((!signingUp || step === 2) && phoneWrong) return fail(phoneWrong);
+    if (signingUp && step === 2) {
+      if (form.shopName.trim().length < 2) return fail(say('Type the name of your business.', 'Wandiika erinnya lya bizinensi yo.'));
+      signal('key');
+      setStep(3);
+      return;
+    }
+    if (signingUp) {
+      if (form.password.length < 6) return fail(say('The password needs 6 or more letters or numbers.', 'Ekigambo eky’ekyama kyetaaga ennukuta oba namba 6 oba okusingawo.'));
+      const pinWrong = pinProblem(form.pin, lg);
+      if (pinWrong) return fail(pinWrong);
+    }
+    setBusy(true);
     try {
       const session = await call<{ shop: string; token: string; accessUntil: string }>(signingUp ? 'signup' : 'login', { ...form, lang: lg ? 'luganda' : 'english' });
       await clearShopData();
@@ -89,7 +107,9 @@ function SignIn({ month }: { month?: number }) {
       window.location.replace('/');
     } catch (err) {
       const message = (err as Error).message;
-      setError(lg && /Too many sign-ups/.test(message) ? 'Abeewandiisizza okuva wano leero bangi nnyo. Gezaako enkya.' : message);
+      fail(serverMessage(message, lg));
+      // The number is on the step before, so go back to it.
+      if (signingUp && /phone number/i.test(message)) setStep(2);
       setBusy(false);
     }
   };
@@ -97,6 +117,7 @@ function SignIn({ month }: { month?: number }) {
   if (signingUp && !form.business) {
     return (
       <Page wide title={say('What is your business?', 'Okola mulimu ki?')}>
+        <Steps at={1} label={say('Step 1 of 3', 'Omutendera 1 ku 3')} />
         {toggle}
         <p className="text-sm text-zinc-400 text-center">
           {say('Free for 7 days', 'Bwereere ennaku 7')}
@@ -105,57 +126,82 @@ function SignIn({ month }: { month?: number }) {
         </p>
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           {BUSINESSES.map(([value, icon, en, luganda]) => (
-            <button key={value} onClick={() => set('business')(value)}
+            <button key={value} onClick={() => { signal('key'); set('business')(value); setStep(2); }}
               className="h-24 last:col-span-2 md:last:col-span-1 rounded-2xl border border-white/10 bg-[#111] flex flex-col items-center justify-center gap-1 active:border-gold-brand">
               <span aria-hidden="true" className="text-3xl">{icon}</span>
               <span className="text-sm font-bold text-white text-center">{say(en, luganda)}</span>
             </button>
           ))}
         </div>
-        <button className={quiet} onClick={() => setSigningUp(false)}>{say('I already have an account', 'Nnina akawunti')}</button>
+        <button className={quiet} onClick={() => { setError(''); setSigningUp(false); }}>{say('I already have an account', 'Nnina akawunti')}</button>
       </Page>
     );
   }
 
-  const label = 'block text-sm font-bold text-zinc-300 mb-1';
-  const help = 'block text-xs text-zinc-500 mb-1';
+  const label = 'block text-sm font-bold text-zinc-200 mb-1';
+  const help = 'block text-sm text-zinc-400 mb-1.5';
+  const first = !signingUp || step === 2;
+  const secrets = !signingUp || step === 3;
   return (
-    <Page title={signingUp ? say('Create your shop', 'Ggulawo edduuka lyo') : say('Log in', 'Yingira')}>
+    <Page title={!signingUp ? say('Log in', 'Yingira') : step === 2 ? say('Your business', 'Bizinensi yo') : say('Lock your shop', 'Kuuma edduuka lyo')}>
+      {signingUp && <Steps at={step} label={say(`Step ${step} of 3`, `Omutendera ${step} ku 3`)} />}
       {toggle}
-      <form onSubmit={submit} className="space-y-3">
-        {signingUp && (
+      {/* Our own messages speak the language on the screen; the browser's do not. */}
+      <form key={`${signingUp}-${step}`} noValidate onSubmit={submit} className="space-y-4">
+        {signingUp && first && (
           <label className="block"><span className={label}>{say('Business name', 'Erinnya lya bizinensi')}</span>
-            <input className={field} aria-label="Business name" value={form.shopName} onChange={(e) => set('shopName')(e.target.value)} maxLength={60} required />
+            <input className={field} aria-label="Business name" autoFocus value={form.shopName} onChange={(e) => set('shopName')(e.target.value)} maxLength={60} />
           </label>
         )}
-        <label className="block"><span className={label}>{say('Phone number', 'Ennamba y’essimu')}</span>
-          <input className={field} aria-label="Phone number" placeholder="07…" type="tel" autoComplete="username" value={form.phone} onChange={(e) => set('phone')(e.target.value)} required />
-        </label>
-        <label className="block"><span className={label}>{say('Password', 'Ekigambo eky’ekyama')}</span>
-          {signingUp && <span className={help}>{say('For a new phone. 6 or more letters or numbers.', 'Kya ssimu mpya. Ennukuta oba namba 6 oba okusingawo.')}</span>}
-          <span className="flex gap-2">
-            <input className={field} aria-label="Password" type={show ? 'text' : 'password'} autoComplete={signingUp ? 'new-password' : 'current-password'} value={form.password} onChange={(e) => set('password')(e.target.value)} required />
-            <button type="button" onClick={() => setShow(!show)} className="h-12 px-3 rounded-xl border border-white/10 text-xs font-bold text-zinc-300">{show ? say('Hide', 'Kweka') : say('Show', 'Laba')}</button>
-          </span>
-        </label>
-        {signingUp && (
-          <label className="block"><span className={label}>{say('PIN (4 numbers)', 'PIN (namba 4)')}</span>
-            <span className={help}>{say('To open the till every day.', 'Ya kuggulawo till buli lunaku.')}</span>
-            <input className={field} aria-label="4-digit till PIN" inputMode="numeric" autoComplete="off" maxLength={4} pattern="\d{4}" value={form.pin} onChange={(e) => set('pin')(e.target.value.replace(/\D/g, ''))} required />
+        {first && (
+          <label className="block"><span className={label}>{say('Phone number', 'Ennamba y’essimu')}</span>
+            <input className={field} aria-label="Phone number" placeholder="07…" type="tel" autoComplete="username" value={form.phone} onChange={(e) => set('phone')(e.target.value)} />
           </label>
         )}
-        {error && <p role="alert" className="text-sm text-rose-400">{error}</p>}
-        <button className={primary} disabled={busy}>{busy ? say('Please wait…', 'Lindako…') : signingUp ? say('Start free', 'Tandika ku bwereere') : say('Log in', 'Yingira')}</button>
+        {secrets && signingUp && (
+          <label className="block"><span className={label}>{say('Choose a PIN (4 numbers)', 'Londa PIN (namba 4)')}</span>
+            <span className={help}>{say('You type it every day to open the app.', 'Ogiwandiika buli lunaku okuggulawo app.')}</span>
+            <input className={`${field} text-center text-2xl tracking-[0.5em]`} aria-label="4-digit till PIN" autoFocus inputMode="numeric" autoComplete="off" maxLength={4} value={form.pin} onChange={(e) => set('pin')(e.target.value.replace(/\D/g, ''))} />
+          </label>
+        )}
+        {secrets && (
+          <label className="block"><span className={label}>{signingUp ? say('Choose a password', 'Londa ekigambo eky’ekyama') : say('Password', 'Ekigambo eky’ekyama')}</span>
+            {signingUp && <span className={help}>{say('Only for logging in on another phone. 6 or more letters or numbers.', 'Kya kuyingirira ku ssimu endala yokka. Ennukuta oba namba 6 oba okusingawo.')}</span>}
+            <span className="flex gap-2">
+              <input className={field} aria-label="Password" type={show ? 'text' : 'password'} autoComplete={signingUp ? 'new-password' : 'current-password'} value={form.password} onChange={(e) => set('password')(e.target.value)} />
+              <button type="button" onClick={() => setShow(!show)} className="h-12 px-3 rounded-xl border border-white/10 text-xs font-bold text-zinc-300">{show ? say('Hide', 'Kweka') : say('Show', 'Laba')}</button>
+            </span>
+          </label>
+        )}
+        {error && <p role="alert" className="text-sm font-bold text-rose-400">{error}</p>}
+        <button className={primary} disabled={busy}>
+          {busy ? (signingUp ? say('Opening your shop…', 'Tuggulawo edduuka lyo…') : say('Please wait…', 'Lindako…'))
+            : !signingUp ? say('Log in', 'Yingira') : step === 2 ? say('Next', 'Weeyongereyo') : say('Start free', 'Tandika ku bwereere')}
+        </button>
       </form>
       {!signingUp && (
         <a className={`${quiet} flex items-center justify-center`} href="https://wa.me/256727790003?text=I%20forgot%20my%20Boss%20POS%20password" target="_blank" rel="noopener noreferrer">
           {say('Forgot password? WhatsApp us', 'Weerabidde? Tuwandiikire ku WhatsApp')}
         </a>
       )}
-      <button className={quiet} onClick={() => { setError(''); if (signingUp) set('business')(''); else setSigningUp(true); }}>
+      <button className={quiet} disabled={busy} onClick={() => { setError(''); if (!signingUp) { setStep(2); setSigningUp(true); } else if (step === 3) setStep(2); else set('business')(''); }}>
         {signingUp ? say('Back', 'Ddayo') : say('New here? Start free', 'Oli mupya? Tandika')}
       </button>
+      {signingUp && step === 2 && (
+        <button className={quiet} onClick={() => { setError(''); setSigningUp(false); }}>{say('I already have an account', 'Nnina akawunti')}</button>
+      )}
     </Page>
+  );
+}
+
+function Steps({ at, label }: { at: number; label: string }) {
+  return (
+    <div>
+      <p className="text-xs font-bold text-zinc-400 text-center mb-2">{label}</p>
+      <div className="flex gap-1.5" aria-hidden="true">
+        {[1, 2, 3].map((n) => <span key={n} className={`h-1.5 flex-1 rounded-full ${n <= at ? 'bg-gold-brand' : 'bg-white/10'}`} />)}
+      </div>
+    </div>
   );
 }
 

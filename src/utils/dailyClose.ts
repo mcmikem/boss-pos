@@ -128,7 +128,7 @@ export function departmentCreditTotals(
 
 // One-message close-out for the owner on WhatsApp: what came in, in what
 // money, what went out, what is left. Numbers only, no jargon.
-export function buildCloseSummary(shopName: string, t: CloseTotals, sellerName?: string): string {
+export function buildCloseSummary(shopName: string, t: CloseTotals, sellerName?: string, hideProfit = false): string {
   const n = (v: number) => Math.round(v).toLocaleString();
   const lines = [
     `Daily close — ${shopName} (${t.day})`,
@@ -138,13 +138,14 @@ export function buildCloseSummary(shopName: string, t: CloseTotals, sellerName?:
     ...(t.collectedTotal > 0 ? [`Debts collected: ${n(t.collectedTotal)}`] : []),
     ...(t.debtOutstanding > 0 ? [`Total still owed: ${n(t.debtOutstanding)}`] : []),
     `Expenses: ${n(t.expenses)}`,
-    `Left (after stock + expenses): ${n(t.net)} UGX`,
+    // A seller's phone has no buying prices, so its "left" would be wrong.
+    ...(hideProfit ? [] : [`Left (after stock + expenses): ${n(t.net)} UGX`]),
   ];
   if (sellerName) lines.push(`Closed by ${sellerName}`);
   return lines.join('\n');
 }
 
-export function printDailyClose(dateStr: string, sales: Sale[], expenses: Expense[], products: Product[]) {
+export function printDailyClose(dateStr: string, sales: Sale[], expenses: Expense[], products: Product[], hideProfit = false) {
   const day = dateStr || todayLocalKey();
   const daySales = sales.filter(s => localDayKey(s.timestamp) === day && isLiveSale(s));
   const dayExpenses = expenses.filter(e => localDayKey(e.timestamp) === day);
@@ -158,7 +159,7 @@ export function printDailyClose(dateStr: string, sales: Sale[], expenses: Expens
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Daily Close ${day}</title>
   <style>body{font-family:system-ui, sans-serif; padding:24px; color:#111} h1{font-size:18px} table{width:100%; border-collapse:collapse; margin:12px 0} th,td{border:1px solid #ddd; padding:6px 8px; text-align:left; font-size:12px} th{background:#f5f5f5} .muted{color:#666; font-size:11px} .right{text-align:right}</style></head><body>
   <h1>Daily Close — ${day}</h1><div class="muted">Generated ${formatDateTime(Date.now())}</div>
-  <table><tr><th>Revenue</th><th>Tax inside</th><th>Ingredient cost</th><th>Left before spending</th><th>Spending</th><th>You kept</th></tr><tr><td>${revenue.toLocaleString()}</td><td>${vat.toLocaleString()}</td><td>${cogs.toLocaleString()}</td><td>${gross.toLocaleString()}</td><td>${expTotal.toLocaleString()}</td><td><b>${net.toLocaleString()}</b></td></tr></table>
+  <table><tr><th>Revenue</th><th>Tax inside</th>${hideProfit ? '<th>Spending</th>' : '<th>Ingredient cost</th><th>Left before spending</th><th>Spending</th><th>You kept</th>'}</tr><tr><td>${revenue.toLocaleString()}</td><td>${vat.toLocaleString()}</td>${hideProfit ? `<td>${expTotal.toLocaleString()}</td>` : `<td>${cogs.toLocaleString()}</td><td>${gross.toLocaleString()}</td><td>${expTotal.toLocaleString()}</td><td><b>${net.toLocaleString()}</b></td>`}</tr></table>
   <h3>Sales (${daySales.length})</h3><table><tr><th>Order</th><th>Time</th><th>Items</th><th class="right">Total</th><th>Pay</th></tr>${daySales.map(s=>`<tr><td>${s.orderNumber}</td><td>${formatTime(s.timestamp)}</td><td>${s.items.map(i=>`${i.productName}×${i.qty}`).join(', ')}</td><td class="right">${s.total.toLocaleString()}</td><td>${s.paymentMethod}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No sales</td></tr>'}</table>
   <h3>Expenses (${dayExpenses.length})</h3><table><tr><th>Time</th><th>Description</th><th>Cat</th><th class="right">Amount</th></tr>${dayExpenses.map(e=>`<tr><td>${formatTime(e.timestamp)}</td><td>${e.description}</td><td>${e.category}</td><td class="right">${e.amount.toLocaleString()}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">No expenses</td></tr>'}</table>
   ${low.length ? `<h3>Low stock</h3><table><tr><th>Product</th><th class="right">Qty</th><th class="right">Threshold</th></tr>${low.map(p=>`<tr><td>${p.name}</td><td class="right">${p.stockQty}</td><td class="right">${p.lowStockThreshold||5}</td></tr>`).join('')}</table>` : ''}

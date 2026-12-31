@@ -1,3 +1,4 @@
+import { signal } from '../utils/feedback';
 import { useEffect, useState } from 'react';
 import { Moon, X } from 'lucide-react';
 import { closeReminderState, formatMinutesLeft, type ShopHours } from '../utils/dates';
@@ -5,7 +6,9 @@ import { localDayKey } from '../utils/dates';
 
 const DISMISSED_KEY = 'boss_pos_close_reminder_dismissed';
 
-export interface CloseReminderBarProps {
+export const BEEP_KEY = 'boss_pos_close_beep_day';
+
+interface CloseReminderBarProps {
   hours: ShopHours;
   leadMinutes?: number;
   soundOn?: boolean;
@@ -34,27 +37,17 @@ export default function CloseReminderBar({
 
   const state = closeReminderState(hours, leadMinutes, now);
 
-  // One short beep when the reminder first appears, not a repeating alarm.
+  // One short beep when the reminder first appears, once a day, not each time
+  // this screen opens.
+  const showing = !!state && !dismissed;
   useEffect(() => {
-    if (!soundOn) return;
+    if (!showing || !soundOn) return;
     try {
-      const AC = (window as unknown as { AudioContext?: new () => AudioContext; webkitAudioContext?: new () => AudioContext }).AudioContext
-        || (window as unknown as { webkitAudioContext?: new () => AudioContext }).webkitAudioContext;
-      if (!AC) return;
-      const ctx = new AC();
-      const gain = ctx.createGain();
-      gain.gain.value = 0.12;
-      gain.connect(ctx.destination);
-      for (const [freq, delay] of [[660, 0], [880, 0.18]] as const) {
-        const osc = ctx.createOscillator();
-        osc.type = 'sine';
-        osc.frequency.value = freq;
-        osc.connect(gain);
-        osc.start(ctx.currentTime + delay);
-        osc.stop(ctx.currentTime + delay + 0.12);
-      }
+      if (localStorage.getItem(BEEP_KEY) === todayKey) return;
+      localStorage.setItem(BEEP_KEY, todayKey);
     } catch {}
-  }, [soundOn]);
+    signal('remind');
+  }, [showing, soundOn, todayKey]);
 
   // Every hook above runs on every render. The early return belongs here.
   if (!state || dismissed) return null;

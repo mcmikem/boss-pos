@@ -133,6 +133,8 @@ interface CategoryRegisterProps {
   // Blind cashier close: the seller counts, moves and logs but never sees
   // totals (manager gets them on WhatsApp). Masks every money figure.
   blind?: boolean;
+  /** A seller's phone has no buying prices, so nothing here may show one. */
+  hideCost?: boolean;
   // Prompt a WhatsApp close summary to the owner after finishing (default on).
   notifyOwner?: boolean;
 }
@@ -251,7 +253,7 @@ export default function CategoryRegister({
   canManageMoneyOut = true, cashierHandover = false, onRequestManagerSignIn, moneyOutBlocked = false, closeSummaryError = '',
   closeOn = closeOptions(undefined, undefined), staffName, shopName, eodCapital, onSetEodCapital, formatCurrency, triggerToast, onBack, lang,
   onPrintClose, onSendClose, onReopenDay, onCloseDayFinished, onShareCloseSummary, onCommitProductionPlan,
-  ownerPhone = '', branch = '', pastClose = true, blind = false, notifyOwner = true,
+  ownerPhone = '', branch = '', pastClose = true, blind = false, hideCost = false, notifyOwner = true,
   staff = [], ownerName = '', creditBookName = 'Credit book', closeSummaryAuto = true,
 }: CategoryRegisterProps) {
   // Whoever owns this shop, named by the owner in Settings. Never hardcoded —
@@ -1268,7 +1270,8 @@ export default function CategoryRegister({
     const qty = parseInt(wasteQty, 10) || 0;
     if (qty <= 0) { triggerToast('Enter how many', 'error'); return; }
     const cost = parseFloat(wasteCost) || 0;
-    if (cost <= 0) { triggerToast('Enter the cost price each', 'error'); return; }
+    const costFromServer = hideCost && !!wasteProductId;
+    if (cost <= 0 && !costFromServer) { triggerToast('Enter the cost price each', 'error'); return; }
     setSavingWaste(true);
     let saved: void | boolean;
     try {
@@ -1296,7 +1299,7 @@ export default function CategoryRegister({
     setShowWasteForm(false);
   };
 
-  const selectOnChange = (value: string, custom: (v: string) => void, picked: (v: string) => void, price: (v: string) => void, setProductId: (v: string | null) => void) => {
+  const selectOnChange = (value: string, custom: (v: string) => void, picked: (v: string) => void, price: (v: string) => void, setProductId: (v: string | null) => void, atCost = false) => {
     picked(value);
     if (value === '__custom') {
       custom('');
@@ -1305,7 +1308,7 @@ export default function CategoryRegister({
     } else {
       const prod = catProducts.find(p => p.name === value);
       setProductId(prod ? prod.id : null);
-      if (prod) price(String(prod.price || prod.cost || ''));
+      if (prod) price(String((atCost && prod.cost) || prod.price || prod.cost || ''));
     }
   };
 
@@ -2320,7 +2323,7 @@ export default function CategoryRegister({
 
       {/* ============ 2. REMAINING / EXPIRED (LOSES) ============ */}
       <CloseSection show={closeOn.losses} id="close-losses" icon={PackageX} title="Leftovers & losses"
-        hint={`${todayLossCount} logged • lost ${fmt(todayWastage)}`}
+        hint={hideCost ? `${todayLossCount} logged` : `${todayLossCount} logged • lost ${fmt(todayWastage)}`}
         open={secOpen.losses} onToggle={() => toggleSec('losses')}
         action={
           <button onClick={() => setShowWasteForm(v => !v)}
@@ -2361,10 +2364,10 @@ export default function CategoryRegister({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2">
                 <label className="text-[10px] text-zinc-400 font-bold uppercase mb-1 block">Item</label>
-                <select value={wasteItem} onChange={e => selectOnChange(e.target.value, setWasteCustomItem, setWasteItem, setWasteCost, setWasteProductId)}
+                <select value={wasteItem} onChange={e => selectOnChange(e.target.value, setWasteCustomItem, setWasteItem, setWasteCost, setWasteProductId, true)}
                   className="w-full bg-zinc-900 border border-zinc-800 text-white rounded-xl h-11 px-3 text-sm outline-none font-bold" autoFocus>
                   <option value="">Select item...</option>
-                  {catProducts.map(p => <option key={p.id} value={p.name}>{blind ? p.name : `${p.name} — cost ${fmt(p.cost)}`}</option>)}
+                  {catProducts.map(p => <option key={p.id} value={p.name}>{blind || hideCost ? p.name : `${p.name} — cost ${fmt(p.cost)}`}</option>)}
                   <option value="__custom">Other / custom item...</option>
                 </select>
                 {wasteItem === '__custom' && (
@@ -2383,11 +2386,11 @@ export default function CategoryRegister({
                 <input type="number" min="1" value={wasteQty} onChange={(e) => setWasteQty(e.target.value)}
                   placeholder="e.g. 12" className="w-full bg-zinc-900 border border-zinc-800 text-white rounded-xl h-11 px-3 text-sm outline-none focus:border-rose-500" />
               </div>
-              <div>
+              {!(hideCost && wasteProductId) && <div>
                 <label className="text-[10px] text-zinc-400 font-bold uppercase mb-1 block">Cost Price Each</label>
                 <input type="number" min="0" value={wasteCost} onChange={e => setWasteCost(e.target.value)}
                   className="w-full bg-zinc-900 border border-zinc-800 text-white rounded-xl h-11 px-3 text-sm outline-none focus:border-rose-500" />
-              </div>
+              </div>}
               <div>
                 <label className="text-[10px] text-zinc-400 font-bold uppercase mb-1 block">What happened?</label>
                 <div className="flex gap-2">
@@ -2403,10 +2406,10 @@ export default function CategoryRegister({
               </div>
             </div>
             <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-zinc-400 uppercase">
+              {hideCost ? <span /> : <p className="text-xs font-bold text-zinc-400 uppercase">
                 {wasteReason === 'remaining' ? 'Left-over value: ' : 'Loss value: '}
                 <span className={`${wasteReason === 'remaining' ? 'text-amber-300' : 'text-rose-400'} font-black text-base`}>{fmt((parseInt(wasteQty, 10) || 0) * (parseFloat(wasteCost) || 0))}</span>
-              </p>
+              </p>}
               <button onClick={handleSubmitWastage} disabled={savingWaste}
                 className="h-11 px-5 bg-rose-600 hover:bg-rose-500 text-white font-black uppercase tracking-widest text-xs rounded-xl cursor-pointer active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-60">
                 <Check className="w-4 h-4" /> {savingWaste ? 'Saving\u2026' : (wasteReason === 'remaining' ? 'Carry over' : 'Log Loss')}
@@ -2436,11 +2439,11 @@ export default function CategoryRegister({
                     <p className="text-sm font-black text-white truncate">{w.item}
                       <span className={`ml-2 text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${w.reason === 'expired' ? 'bg-rose-600/20 text-rose-400' : 'bg-amber-600/20 text-amber-400'}`}>{w.reason}</span>
                     </p>
-                    <p className="text-[10px] text-zinc-500 font-bold uppercase">{formatDay(w.date)} • {w.qty} × {fmt(w.costEach)}</p>
+                    <p className="text-[10px] text-zinc-500 font-bold uppercase">{formatDay(w.date)} • {w.qty}{hideCost ? '' : ` × ${fmt(w.costEach)}`}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {w.reason === 'remaining' ? (
+                  {hideCost ? null : w.reason === 'remaining' ? (
                     <p className="text-sm font-black text-amber-300 font-display" title="Carried to tomorrow — not a loss">{fmt(w.lossAmount)} →</p>
                   ) : (
                     <p className="text-sm font-black text-rose-400 font-display">-{fmt(w.lossAmount)}</p>

@@ -1,3 +1,4 @@
+import { signal } from '../utils/feedback';
 import { useState, useMemo, useEffect, useRef, useCallback, Suspense, type Dispatch, type SetStateAction , type ReactNode } from 'react';
 import { flatMap } from '../utils/arrays';
 import { lazyRetry } from '../utils/lazyRetry';
@@ -70,52 +71,9 @@ const subManagerFallback = (
   </div>
 );
 
-// Short vibration + beep when a charge completes so the cashier knows it went
-// through without re-reading the screen. Works on Chrome 49+. Disabled via
-// Settings → Display → Sale feedback (boss_pos_charge_sound = '0').
-// Three levels: tick (added to cart), fanfare (sale done), error (blocked).
-function feedbackOn(): boolean {
-  try { return localStorage.getItem('boss_pos_charge_sound') !== '0'; } catch { return true; }
-}
-function buzz(pattern: number | number[]) {
-  try {
-    if (navigator.vibrate) navigator.vibrate(pattern);
-  } catch { /* ignore */ }
-}
-function tone(freq: number, delay: number, dur = 0.12, vol = 0.2) {
-  try {
-    const AC = (window as any).AudioContext || (window as any).webkitAudioContext;
-    if (!AC) return;
-    const ctx = new AC();
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.type = 'sine';
-    o.frequency.value = freq;
-    g.gain.setValueAtTime(vol, ctx.currentTime + delay);
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + dur);
-    o.connect(g);
-    g.connect(ctx.destination);
-    o.start(ctx.currentTime + delay);
-    o.stop(ctx.currentTime + delay + dur + 0.01);
-    if (ctx.state === 'suspended') ctx.resume();
-  } catch { /* audio blocked */ }
-}
-function playTick() {
-  if (!feedbackOn()) return;
-  buzz(20);
-  tone(660, 0, 0.06, 0.12);
-}
-function playError() {
-  if (!feedbackOn()) return;
-  buzz([80, 60, 80]);
-  tone(180, 0, 0.16, 0.22);
-}
-function playChargeFeedback() {
-  if (!feedbackOn()) return;
-  buzz(60);
-  tone(880, 0);
-  tone(1174, 0.14);
-}
+const playTick = () => signal('tick');
+const playError = () => signal('error');
+const playChargeFeedback = () => signal('sale');
 
 interface SalesProps {
   creditPayments?: CreditPayment[];
@@ -2187,10 +2145,10 @@ export default function Sales({
                     className="w-full h-11 px-3 rounded-xl text-xs font-black uppercase tracking-wider text-zinc-200 hover:bg-white/5 flex items-center gap-2.5 cursor-pointer" id="open-quick-expense-btn">
                     <Wallet className="w-4 h-4 text-rose-400" /> Log spending
                   </button>
-                  <button onClick={() => { setShowMoreActions(false); setShowFoodCost(true); }}
+                  {!hideProfit && <button onClick={() => { setShowMoreActions(false); setShowFoodCost(true); }}
                     className="w-full h-11 px-3 rounded-xl text-xs font-black uppercase tracking-wider text-zinc-200 hover:bg-white/5 flex items-center gap-2.5 cursor-pointer">
                     <ChefHat className="w-4 h-4 text-amber-400" /> Profit check
-                  </button>
+                  </button>}
                   <button onClick={() => { setShowMoreActions(false); setShowTransfers(true); }}
                     className="w-full h-11 px-3 rounded-xl text-xs font-black uppercase tracking-wider text-zinc-200 hover:bg-white/5 flex items-center gap-2.5 cursor-pointer">
                     <ArrowRightLeft className="w-4 h-4 text-sky-400" /> Move money
@@ -2491,7 +2449,7 @@ export default function Sales({
             <Suspense fallback={subManagerFallback}>
               <EateryHome products={products} productionRegisters={productionRegisters}
                 sales={salesHistory} wastageLogs={wastageLogs}
-                formatCurrency={formatCurrency} hideMoney={hideMoney}
+                formatCurrency={formatCurrency} hideMoney={hideMoney} hideProfit={hideProfit}
                 onBackSell={() => setShowEateryHome(false)}
                 onLogProduction={() => { setShowEateryHome(false); setShowProduction(true); }}
                 onCloseKitchen={() => { setShowEateryHome(false); if (onGoClose) onGoClose(); }} />
@@ -2671,7 +2629,9 @@ export default function Sales({
               if (selectedCategory === 'All') return null;
               return (
                 <>
-                  <DepartmentToday
+                  {/* Before the first sale every figure is nought, and they push
+                      the goods off a new owner's screen. */}
+                  {salesHistory.length > 0 && <DepartmentToday
                     config={dept}
                     /* The shop header directly above already names the
                        department. Both printing it read as two screens. */
@@ -2684,7 +2644,7 @@ export default function Sales({
                       wastageLogs,
                       formatCurrency,
                     }).filter(stat => !hideProfit || (stat.label !== 'Profit so far' && stat.label !== 'Money on shelves'))}
-                  />
+                  />}
                   <DepartmentActions
                     cards={buildActionCards({
                       dept,
@@ -2709,7 +2669,7 @@ export default function Sales({
             {/* One-department shop: no chips to say what this is, so the screen
                 says it. This is the line that makes a one-business till feel
                 like it was built for that business and nothing else. */}
-            {liveDepartments.length === 1 && selectedCategory !== 'All' && (() => {
+            {salesHistory.length > 0 && liveDepartments.length === 1 && selectedCategory !== 'All' && (() => {
               const dept = getDepartment(selectedCategory);
               const Icon = dept.icon;
               return (
@@ -2739,7 +2699,7 @@ export default function Sales({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 md:gap-3">
+            <div data-goods className="grid grid-cols-2 md:grid-cols-3 gap-2 md:gap-3">
               {(() => {
                 const groups = selectedCategory === 'Drinks'
                   ? (() => {
@@ -2787,7 +2747,7 @@ export default function Sales({
               {filteredProducts.length === 0 && (
                 <div className="col-span-full py-16 text-center boss-card rounded-xl px-4">
                   <Tag className="w-12 h-12 text-zinc-600 mx-auto mb-3" />
-                  <p className="text-sm text-zinc-400 font-bold uppercase tracking-wider">No products found</p>
+                  <p className="text-sm text-zinc-400 font-bold uppercase tracking-wider">{products.length === 0 && !searchQuery.trim() ? pick(lang, 'Nothing to sell yet', 'Tewali kya kutunda') : pick(lang, 'Nothing found', 'Tewali kizuuliddwa')}</p>
                   {searchQuery.trim() ? (
                     <button onClick={() => setIsCustomChargeOpen(true)}
                       className="mt-4 h-11 px-5 bg-gold-brand text-black font-black uppercase tracking-wider rounded-xl text-xs hover:opacity-90 active:scale-95 transition-all cursor-pointer">
@@ -2836,11 +2796,11 @@ export default function Sales({
                         }
                         return (
                           <>
-                            <p className="text-xs text-zinc-500 font-bold uppercase">Add products in Stock to start selling</p>
+                            <p className="text-sm text-zinc-400">{pick(lang, 'Add the things you sell and their prices.', 'Gattako by’otunda n’emiwendo gyabyo.')}</p>
                             {onGoToStock && (
                               <button onClick={onGoToStock}
                                 className="h-11 px-5 bg-gold-brand text-black font-black uppercase tracking-wider rounded-xl text-xs hover:opacity-90 active:scale-95 transition-all cursor-pointer">
-                                + Add your first product
+                                {pick(lang, '+ Add an item', '+ Gattako ekintu')}
                               </button>
                             )}
                           </>

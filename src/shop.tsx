@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Clock, MapPin, Phone, Search, Share2 } from 'lucide-react';
 import { shopWhatsApp, orderLink, type PublicShop } from './utils/shopPage';
-import { money, type Lang } from './market/items';
+import { priceText, type Lang } from './market/items';
 import { HELP, LangContext, LangSwitch, Logo, Picture, savedLang, WhatsAppIcon } from './market/ui';
 import './market/market.css';
 import { shareLink } from './utils/share';
@@ -26,6 +26,7 @@ export function ShopPage({ slug }: { slug: string }) {
   }, [slug]);
 
   const number = shop ? shopWhatsApp(shop.phone) : '';
+  const services = shop?.services || [];
   const found = (shop?.products || []).filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
   const link = window.location.href.split('?')[0];
   const share = () => shareLink(shop?.name || 'BOSS Buy', link);
@@ -51,18 +52,32 @@ export function ShopPage({ slug }: { slug: string }) {
                   <button type="button" className="m-btn line" onClick={share} aria-label={say('Share', 'Gabana')}><Share2 aria-hidden="true" /></button>
                 </div>
               </div></section>
-              <section className="m-wrap">
+              {(shop.about || services.length > 0) && <section className="m-wrap m-about">
+                {shop.about && <p>{shop.about}</p>}
+                {services.length > 0 && <>
+                  <h2>{say('What we do', 'Bye tukola')}</h2>
+                  <ul>{services.map((s) => (
+                    <li key={s.id}>
+                      <span className="m-pic"><Picture item={{ name: s.name, photo: s.photo, photos: [], category: 'services' }} /></span>
+                      <div><b>{s.name}</b><small>{priceText(s.price, lang)}</small></div>
+                      {number && <a className="m-btn green small" target="_blank" rel="noreferrer" href={orderLink(number, shop.name, s)}><WhatsAppIcon />{say('Ask', 'Buuza')}</a>}
+                    </li>
+                  ))}</ul>
+                </>}
+              </section>}
+              {(shop.products.length > 0 || services.length === 0) && <section className="m-wrap">
+                {services.length > 0 && <header className="m-head"><h2>{say('What we sell', 'Bye tutunda')}</h2></header>}
                 {shop.products.length > 6 && <label className="m-search"><Search aria-hidden="true" /><input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={say('Search this shop', 'Noonya mu dduuka lino')} aria-label={say('Search this shop', 'Noonya mu dduuka lino')} /></label>}
                 {found.length === 0 && <div className="m-empty"><p>{shop.products.length ? say('Nothing by that name.', 'Tewali kiyitibwa bwe kityo.') : say('No products yet.', 'Tewannabaawo bintu.')}</p></div>}
                 <div className="m-grid">{found.map((p, i) => (
                   <div className="m-card" key={`${p.name}-${i}`}>
                     <span className="m-pic"><Picture item={{ name: p.name, photo: p.photo, photos: [], category: '', group: p.category }} /></span>
-                    <span className="m-price">{p.from && <small>{say('From', 'Okuva ku')} </small>}{money(p.price)}</span>
+                    <span className="m-price">{p.from && <small>{say('From', 'Okuva ku')} </small>}{priceText(p.price, lang)}</span>
                     {p.photo && <span className="m-name">{p.name}</span>}
                     {number && <a className="m-btn green small" href={orderLink(number, shop.name, p)} target="_blank" rel="noreferrer"><WhatsAppIcon />{say('Order', 'Lagiriza')}</a>}
                   </div>
                 ))}</div>
-              </section>
+              </section>}
             </>
           )}
         </main>

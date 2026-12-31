@@ -317,7 +317,9 @@ export default function MorningProduction({
     // recipe keep the typed cost. Zero spend means made from stock on hand —
     // a real batch, just no money out today.
     const spend = recipePath ? batchSpend : Math.round(qty * (parseFloat(prodCost) || 0));
-    if (!recipePath && spend <= 0) { triggerToast('Enter the cost price each', 'error'); return; }
+    // The buying price is not on a seller's phone; the server puts it in.
+    const costFromServer = !recipePath && !!prod?.costHidden;
+    if (!recipePath && !costFromServer && spend <= 0) { triggerToast('Enter the cost price each', 'error'); return; }
       // Asked FIRST, before a single row is written. This gate used to run after
     // the batch and the expense were already on the server, and because the
     // form stayed filled, saving again added the batch a second time.

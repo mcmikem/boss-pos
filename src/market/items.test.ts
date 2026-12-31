@@ -26,6 +26,12 @@ describe('BOSS Buy items', () => {
     expect(ids(look(more, { ...EVERYTHING, area: 'ntinda', max: 100000 }))).toEqual(['2']);
     expect(ids(look(more, { ...EVERYTHING, min: 350000 }))).toEqual(['1', '3']);
   });
+  it('keeps work priced on asking out of price filters and last by price', () => {
+    const ask = item({ id: 'ask', name: 'Tailoring', price: 0, category: 'services' });
+    expect(ids(look([ask, ...items], { ...EVERYTHING, sort: 'cheap' }))).toEqual(['mama:2', '1', 'ask']);
+    expect(ids(look([ask, ...items], { ...EVERYTHING, max: 1000 }))).toEqual(['mama:2']);
+    expect(decodeURIComponent(askLink('256700000000', ask, 'en', 'https://x.test'))).toContain('How much is it?');
+  });
   it('reads a shop category from its words', () => {
     expect(categoryOf(pen)).toBe('school');
     expect(categoryOf({ category: '', name: 'Zzz' })).toBe('other');

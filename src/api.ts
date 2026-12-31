@@ -905,7 +905,7 @@ export async function flushOutbox(): Promise<number> {
 export async function authVerify(pin: string, timeoutMs?: number): Promise<{ token: string; hasPin: boolean; hash?: string; openTill?: boolean }> {
   const res = await fetchTimeout(`${BASE}/api/auth/verify`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader() },
     body: JSON.stringify({ pin }),
   }, timeoutMs ?? WRITE_TIMEOUT_MS);
   const data = await res.json().catch(() => ({}));
@@ -1483,7 +1483,8 @@ export const staffApi = {
   unlock: (pin: string, timeoutMs?: number) =>
     fetchTimeout(`${BASE}/api/staff/unlock`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      // The old login, if any, only tells the server this phone is known.
+      headers: { 'Content-Type': 'application/json', Authorization: getAuthHeader() },
       body: JSON.stringify({ pin }),
     }, timeoutMs ?? WRITE_TIMEOUT_MS)
       .then(async (res) => {

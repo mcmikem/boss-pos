@@ -28,6 +28,7 @@ import { splitLegs, paymentLabel } from '../utils/serviceSale';
 import { drawerExpensesByCategory } from '../utils/cashflow';
 
 interface DashboardProps {
+  hideProfit?: boolean;
   sales: Sale[];
   expenses: Expense[];
   products: Product[];
@@ -64,6 +65,7 @@ export default function Dashboard({
   creditPayments = [],
   onShowAllReports,
   full = true,
+  hideProfit = false,
 }: DashboardProps) {
   const [selectedSaleForModal, setSelectedSaleForModal] = useState<Sale | null>(null);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
@@ -126,7 +128,7 @@ export default function Dashboard({
   const grossProfit = todaySalesSum - todayCostSum;
   const netProfit = grossProfit - todayExpensesSum;
   // With no buying price on anything sold, "profit" would just be the sales again.
-  const profitUnknown = todaySalesSum > 0 && todayCostSum === 0;
+  const profitUnknown = hideProfit || (todaySalesSum > 0 && todayCostSum === 0);
 
   const lowStockItems = products.filter(p => p.stockQty <= p.lowStockThreshold && !p.isService);
 
@@ -317,7 +319,7 @@ export default function Dashboard({
           </div>
         </button>
 
-        <button
+        {!hideProfit && <button
           type="button"
           onClick={() => onNavigate('analytics')}
           aria-label={profitUnknown ? "Profit needs buying prices. Go to reports." : `Today's profit ${formatCurrency(netProfit)}. After costs and expenses. Go to reports.`}
@@ -339,7 +341,7 @@ export default function Dashboard({
             </p>
             </>)}
           </div>
-        </button>
+        </button>}
 
       </section>
 
@@ -378,7 +380,7 @@ export default function Dashboard({
       )}
 
       {full && (<>
-      {hasEatery && !(eatery.saleCount > 0 && eatery.foodCost === 0) && (
+      {!hideProfit && hasEatery && !(eatery.saleCount > 0 && eatery.foodCost === 0) && (
         <section aria-label="Eatery profit today" id="eatery-day-close"
           className={`boss-card p-5 border-t-4 ${eatery.verdict === 'lost' ? 'border-t-rose-500' : eatery.verdict === 'kept' ? 'border-t-emerald-500' : 'border-t-gold-brand'}`}>
           <div className="flex justify-between items-center gap-2 mb-3">

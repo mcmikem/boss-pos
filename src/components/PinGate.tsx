@@ -1,4 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
+import { signal } from '../utils/feedback';
+import { savedLuganda } from '../utils/signupLang';
+import { serverMessage } from '../utils/signupCheck';
 import { Loader2 } from 'lucide-react';
 import { readLockLog, isRapidRelock } from '../utils/locklog';
 import { readLastCrash } from './ErrorBoundary';
@@ -21,6 +24,8 @@ const LOCKOUT_MS = 30 * 1000;
 export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, stickyName }: PinGateProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [shakes, setShakes] = useState(0);
+  const say = (en: string, luganda: string) => (savedLuganda() ? luganda : en);
   const [attempts, setAttempts] = useState(0);
   const [lockedUntil, setLockedUntil] = useState<number>(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -60,17 +65,21 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
     setError('');
     const next = pin + d;
     if (next.length > 4) return;
+    signal('key');
     setPin(next);
     if (next.length === 4) {
       setBusy(true);
       try {
         await onUnlock(next);
+        signal('good');
       } catch (err) {
         const msg = (err as Error)?.message || 'Wrong PIN';
         const serverLocked = msg.includes('Too many attempts');
         const newAttempts = attempts + 1;
         setAttempts(newAttempts);
         setPin('');
+        signal('error');
+        setShakes(n => n + 1);
         if (serverLocked || newAttempts >= MAX_ATTEMPTS) {
           const until = Date.now() + LOCKOUT_MS;
           setLockedUntil(until);
@@ -130,7 +139,7 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
       ) : (
         <>
           <p className="text-xs text-zinc-500 font-bold uppercase tracking-wider mb-2">
-            {stickyName ? `${stickyName} is still selling` : 'Enter your PIN'}
+            {stickyName ? say(`${stickyName} is still selling`, `${stickyName} akyatunda`) : say('Type your PIN', 'Wandiika PIN yo')}
           </p>
           {lockInfo.rapid && lockInfo.last && !lockInfo.last.reason.startsWith('boot') ? (
             <p className="text-[11px] text-amber-300 font-bold mb-1 max-w-[260px] text-center">
@@ -140,7 +149,7 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
             <p className="text-[10px] text-zinc-600 font-bold mb-1">Last lock: {lockInfo.last.reason}</p>
           ) : null}
 
-          <div className="flex gap-3 mb-8 items-center justify-center">
+          <div key={shakes} className={`flex gap-3 mb-8 items-center justify-center ${shakes ? 'animate-shake' : ''}`}>
             {[0, 1, 2, 3].map(i => (
               <div key={i} className={`w-4 h-4 rounded-full border-2 transition-all ${pin.length > i ? 'bg-gold-brand border-gold-brand' : 'border-zinc-600'}`} />
             ))}
@@ -151,7 +160,7 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
 
       {!candidates?.length && error && (
         <p className={`text-xs font-bold mb-4 text-center ${lockedOut ? 'text-amber-300' : 'text-rose-400'}`}>
-          {error}{lockedOut ? ` Try again in ${secondsLeft}s.` : ''}
+          {savedLuganda() ? serverMessage(error, true) : error}{lockedOut ? say(` Try again in ${secondsLeft}s.`, ` Linda sekonda ${secondsLeft}.`) : ''}
         </p>
       )}
 
@@ -165,7 +174,7 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
           ))}
           <button onClick={handleClear} disabled={busy || lockedOut}
             className="w-16 h-16 rounded-2xl bg-zinc-900 border border-zinc-800 text-zinc-500 text-xs font-bold active:scale-90 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
-            Clear
+            {say('Clear', 'Sangula')}
           </button>
           <button onClick={() => handleDigit('0')} disabled={busy || lockedOut}
             className="w-16 h-16 rounded-2xl bg-gold-brand text-black text-xl font-black active:scale-90 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
@@ -182,8 +191,8 @@ export default function PinGate({ onUnlock, shopName, candidates, onPickPerson, 
 
       <p className="text-[11px] text-zinc-600 font-bold mt-6 max-w-[260px] text-center leading-relaxed">
         {stickyName
-          ? 'Type the shop PIN to carry on. Managers use their own PIN for refunds and settings.'
-          : 'Your own PIN opens the till and signs you in at once. Forgot it? Ask your manager — PINs can be reset in Settings.'}
+          ? say('Type the shop PIN to carry on. Managers use their own PIN for refunds and settings.', 'Wandiika PIN y’edduuka okweyongerayo. Bamaneja bakozesa PIN yaabwe okuzzaayo ssente n’okukyusa ensengeka.')
+          : say('Forgot it? Ask your manager.', 'Ogyerabidde? Buuza maneja wo.')}
       </p>
       <LastCrashNote />
     </div>

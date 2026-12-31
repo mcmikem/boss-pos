@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { MousePointerClick } from 'lucide-react';
+import { pick, t } from '../utils/i18n';
+import { signal } from '../utils/feedback';
 
 // "Show me around": a silent-first guided tour in four short chapters (Sell,
 // Money, Stock, Reports). No character, no scribbles, no robot monologue —
@@ -22,6 +24,7 @@ interface Signals {
 }
 
 interface TourProps {
+  lang?: string;
   onDone: () => void;
   onNavigate: (tab: TourTab) => void;
   signals: Signals;
@@ -116,12 +119,20 @@ function useTarget(selector: string | null) {
   return { rect, stable };
 }
 
-export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps) {
+export default function FirstSaleTour({ lang, onDone, onNavigate, signals }: TourProps) {
+  const say = (en: string, lu: string) => pick(lang, en, lu);
   const { cartCount, hasProducts, salesCount, activeTab } = signals;
   const [chapterIdx, setChapterIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
   const prevSales = useRef(salesCount);
   const vibrated = useRef('');
+  // The screen behind may still be drawing when a step opens: look again until
+  // its control is there.
+  const [, setBeat] = useState(0);
+  useEffect(() => {
+    const beat = setInterval(() => setBeat((n) => n + 1), 600);
+    return () => clearInterval(beat);
+  }, []);
 
   const goTo = useCallback((chapter: number, step: number) => {
     setChapterIdx(chapter);
@@ -135,7 +146,7 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
 
 
   // ---- live DOM reads (recomputed every render, so the guide tracks reality)
-  const catalogTarget = firstVisible('#catalog-scroll-container .grid > *:first-child');
+  const catalogTarget = firstVisible('#catalog-scroll-container [data-goods] > .contents > *:first-child');
   const completeTarget = firstVisible('.tour-complete-sale');
   const confirmTarget = firstVisible('#tour-confirm-btn');
   const cartTarget = firstVisible('#mobile-cart-fab', '#desktop-cart');
@@ -145,9 +156,9 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
     const el = cashVisible ? document.querySelector(cashVisible) : null;
     cashPicked = !el || /bg-gold-brand\/1[05]/.test(el.className);
   } catch { cashPicked = true; }
-  const countedTarget = firstVisible('#tour-counted-drawer');
+  const countedTarget = firstVisible('#close-counted', '#tour-counted-drawer');
   const recordTarget = firstVisible('#tour-record-money');
-  const capitalTarget = firstVisible('#tour-capital-input');
+  const capitalTarget = firstVisible('#close-keep', '#tour-capital-input');
 
   // Charge phase inside the sell flow: confirm > cash > complete > open cart.
   // Null means the cart is closed — an honest instruction, never a wrong pointer.
@@ -163,35 +174,35 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
 
   const chapters: Chapter[] = [
     {
-      id: 'sell', title: 'Sell',
+      id: 'sell', title: t(lang, 'sell'),
       steps: [
         ...(!hasProducts ? [{
-          id: 's-stock', tab: 'sales' as TourTab, tabLabel: 'Sell',
+          id: 's-stock', tab: 'sales' as TourTab, tabLabel: t(lang, 'sell'),
           target: () => (activeTab === 'inventory' ? firstVisible('#tour-add-product') : firstVisible('#inventory-nav-btn', '#more-nav-btn')),
-          title: 'Stock the shelf first',
-          body: activeTab === 'inventory' ? 'Tap the gold + button, save one product — I will wait here.' : 'Your shelf is empty. Open Stock and add one thing you sell.',
-          primaryLabel: activeTab === 'inventory' ? 'Back to Sell' : 'Go to Stock',
+          title: say('Add what you sell', 'Gattako by’otunda'),
+          body: activeTab === 'inventory' ? say('Tap the yellow + and save one item.', 'Koona + eya kyenvu oterekeko ekintu kimu.') : say('You have no items yet. Open Stock and add one.', 'Tolina bintu. Ggulawo Sitooka ogatteko kimu.'),
+          primaryLabel: activeTab === 'inventory' ? say('Back to Sell', 'Ddayo ku Tunda') : say('Open Stock', 'Ggulawo Sitooka'),
           primaryRun: 'navigate' as const,
           advance: 'products' as const,
         }] : []),
         ...(hasProducts ? [{
-          id: 's-tap', tab: 'sales' as TourTab, tabLabel: 'Sell',
+          id: 's-tap', tab: 'sales' as TourTab, tabLabel: t(lang, 'sell'),
           target: () => catalogTarget,
-          title: 'Tap the product',
-          body: catalogTarget ? 'Tap the circled product — it drops into the cart.' : 'Back on the Sell screen, tap a product to drop it in the cart.',
-          primaryLabel: cartCount > 0 ? 'Next' : 'I tapped it',
+          title: say('Tap an item', 'Koona ku kintu'),
+          body: say('Tap what the customer is buying.', 'Koona ku kintu omuguzi ky’agula.'),
+          primaryLabel: say('Next', 'Weeyongereyo'),
           primaryRun: 'next' as const,
           advance: 'cart' as const,
         }] : []),
         ...(hasProducts ? [{
-          id: 's-charge', tab: 'sales' as TourTab, tabLabel: 'Sell',
+          id: 's-charge', tab: 'sales' as TourTab, tabLabel: t(lang, 'sell'),
           target: () => chargeTarget,
-          title: chargePhase === 'confirm' ? 'Confirm it' : chargePhase === 'cash' ? 'Pick Cash' : chargePhase === 'complete' ? 'Hit Complete sale' : 'Open your cart',
-          body: chargePhase === 'confirm' ? 'Check the receipt, then hit Confirm.'
-            : chargePhase === 'cash' ? 'Tap Cash, so the till knows how they paid.'
-            : chargePhase === 'complete' ? 'Cash is picked — hit the big Complete sale button.'
-            : 'Tap the gold Cart button to open your cart.',
-          primaryLabel: 'Next',
+          title: chargePhase === 'confirm' ? say('Confirm', 'Kakasa') : chargePhase === 'cash' ? say('Tap Cash', 'Koona Ssente enkalu') : chargePhase === 'complete' ? say('Finish the sale', 'Maliriza okutunda') : say('Open the cart', 'Ggulawo ebigulibwa'),
+          body: chargePhase === 'confirm' ? say('Check the total, then tap Confirm.', 'Kebera omuwendo gwonna, olwo okoone Kakasa.')
+            : chargePhase === 'cash' ? say('Choose how the customer paid.', 'Londa engeri omuguzi gy’asasuddemu.')
+            : chargePhase === 'complete' ? say('Tap the big yellow button.', 'Koona eppeesa eddene erya kyenvu.')
+            : say('Tap the yellow cart button.', 'Koona eppeesa erya kyenvu ery’ebigulibwa.'),
+          primaryLabel: say('Next', 'Weeyongereyo'),
           primaryRun: 'next' as const,
           advance: 'sale' as const,
           goTo: { chapter: 1, step: 1 },
@@ -199,90 +210,90 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
       ],
     },
     {
-      id: 'money', title: 'Money',
+      id: 'money', title: t(lang, 'money'),
       steps: [
         {
-          id: 'm-open', tab: 'registers' as TourTab, tabLabel: 'Close day',
+          id: 'm-open', tab: 'registers' as TourTab, tabLabel: t(lang, 'closeDay'),
           target: () => null,
-          title: 'Sale done — now the money',
-          body: 'Every evening: count the drawer, move the money, keep tomorrow’s opening. Open Close day.',
-          primaryLabel: 'Open Close day',
+          title: say('At the end of the day', 'Olunaku nga luwedde'),
+          body: say('Count your money every evening. Open Close day.', 'Bala ssente zo buli kawungeezi. Ggulawo Ggalawo olunaku.'),
+          primaryLabel: say('Open Close day', 'Ggulawo Ggalawo olunaku'),
           primaryRun: 'navigate' as const,
           advance: 'tab' as const,
         },
         {
-          id: 'm-count', tab: 'registers' as TourTab, tabLabel: 'Close day',
+          id: 'm-count', tab: 'registers' as TourTab, tabLabel: t(lang, 'closeDay'),
           target: () => countedTarget,
-          title: 'Count the drawer',
-          body: countedTarget ? 'Type what you physically counted — the till shows what it expects.' : 'Find the drawer math card and type what you counted.',
-          primaryLabel: 'Next',
+          title: say('Count the cash', 'Bala ssente enkalu'),
+          body: say('Type the cash you counted. The app shows if any is missing.', 'Wandiika ssente z’obaze. App ekulaga oba waliwo ezibula.'),
+          primaryLabel: say('Next', 'Weeyongereyo'),
           primaryRun: 'next' as const,
         },
         {
-          id: 'm-move', tab: 'registers' as TourTab, tabLabel: 'Close day',
+          id: 'm-move', tab: 'registers' as TourTab, tabLabel: t(lang, 'closeDay'),
           target: () => recordTarget || firstVisible('#close-money button'),
-          title: 'Move the money',
-          body: recordTarget ? 'Record where every shilling went — float, cash, owner, bank.' : 'Tap Money out and capital to unfold it, then record where it went.',
-          primaryLabel: 'Next',
+          title: say('Money you took out', 'Ssente z’oggyeemu'),
+          body: say('Write down money given to the owner or the bank.', 'Wandiika ssente eziweereddwa nnannyini oba bbanka.'),
+          primaryLabel: say('Next', 'Weeyongereyo'),
           primaryRun: 'next' as const,
         },
         {
-          id: 'm-capital', tab: 'registers' as TourTab, tabLabel: 'Close day',
+          id: 'm-capital', tab: 'registers' as TourTab, tabLabel: t(lang, 'closeDay'),
           target: () => capitalTarget,
-          title: 'Keep tomorrow’s opening',
-          body: capitalTarget ? 'Type what stays in the drawer — tomorrow opens with it.' : 'The keep-aside box sets tomorrow’s opening.',
-          primaryLabel: 'Next: Stock',
+          title: say('Money for tomorrow', 'Ssente z’enkya'),
+          body: say('Type the cash you leave in the drawer.', 'Wandiika ssente z’oleka mu ddulowa.'),
+          primaryLabel: say('Next', 'Weeyongereyo'),
           primaryRun: 'next' as const,
         },
       ],
     },
     {
-      id: 'stock', title: 'Stock',
+      id: 'stock', title: t(lang, 'stock'),
       steps: [
         {
-          id: 'k-open', tab: 'inventory' as TourTab, tabLabel: 'Stock',
+          id: 'k-open', tab: 'inventory' as TourTab, tabLabel: t(lang, 'stock'),
           target: () => null,
-          title: 'Where stock lives',
-          body: 'Everything you sell lives in Stock. Open it.',
-          primaryLabel: 'Open Stock',
+          title: say('Your items', 'Ebintu byo'),
+          body: say('Everything you sell is in Stock. Open it.', 'By’otunda byonna biri mu Sitooka. Ggulawo.'),
+          primaryLabel: say('Open Stock', 'Ggulawo Sitooka'),
           primaryRun: 'navigate' as const,
           advance: 'tab' as const,
         },
         {
-          id: 'k-add', tab: 'inventory' as TourTab, tabLabel: 'Stock',
+          id: 'k-add', tab: 'inventory' as TourTab, tabLabel: t(lang, 'stock'),
           target: () => firstVisible('#tour-add-product'),
-          title: 'The gold + adds products',
-          body: 'Name, price, how many — that is the whole form.',
-          primaryLabel: 'Next',
+          title: say('Add an item', 'Gattako ekintu'),
+          body: say('Type its name, price and how many you have.', 'Wandiika erinnya, bbeeyi n’omuwendo gw’olina.'),
+          primaryLabel: say('Next', 'Weeyongereyo'),
           primaryRun: 'next' as const,
         },
         {
-          id: 'k-low', tab: 'inventory' as TourTab, tabLabel: 'Stock',
+          id: 'k-low', tab: 'inventory' as TourTab, tabLabel: t(lang, 'stock'),
           target: () => firstVisible('#tour-stock-alert'),
-          title: 'Low stock warns you here',
-          body: 'This counter glows red — tap a row to restock before the shelf empties.',
-          primaryLabel: 'Next: Reports',
+          title: say('Items running out', 'Ebinaatera okuggwaawo'),
+          body: say('This turns red when an item is almost finished.', 'Wano wafuuka wamyufu ng’ekintu kinaatera okuggwaawo.'),
+          primaryLabel: say('Next', 'Weeyongereyo'),
           primaryRun: 'next' as const,
         },
       ],
     },
     {
-      id: 'reports', title: 'Sales',
+      id: 'reports', title: t(lang, 'salesTab'),
       steps: [
         {
-          id: 'r-open', tab: 'analytics' as TourTab, tabLabel: 'Sales',
+          id: 'r-open', tab: 'analytics' as TourTab, tabLabel: t(lang, 'salesTab'),
           target: () => null,
-          title: 'Did we make money?',
-          body: 'Sales shows what sold first, then profit plus who owes you. Open it.',
-          primaryLabel: 'Open Sales',
+          title: say('Did you make money?', 'Wafunye amagoba?'),
+          body: say('Sales shows what you sold, your profit and who owes you.', 'Wano olaba by’otunze, amagoba n’abakubanja.'),
+          primaryLabel: say('Open Sales', 'Ggulawo'),
           primaryRun: 'navigate' as const,
           advance: 'tab' as const,
         },
         {
-          id: 'r-profit', tab: 'analytics' as TourTab, tabLabel: 'Reports',
+          id: 'r-profit', tab: 'analytics' as TourTab, tabLabel: t(lang, 'salesTab'),
           target: () => firstVisible('#tour-stats-grid'),
-          title: 'Your three answers',
-          body: 'Top seller, money in, profit kept — plus the How breakdown under profit.',
+          title: say('Your day at a glance', 'Olunaku lwo mu bufunze'),
+          body: say('Money that came in and the profit you kept.', 'Ssente ezaayingidde n’amagoba ge wafunye.'),
           primaryLabel: 'Finish',
           primaryRun: 'finish' as const,
         },
@@ -343,7 +354,7 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
   useEffect(() => {
     if (stable && selector && vibrated.current !== stepKey) {
       vibrated.current = stepKey;
-      try { navigator.vibrate?.(15); } catch {}
+      signal('key');
     }
   }, [stable, selector, stepKey]);
 
@@ -379,7 +390,7 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
   const arrowLeft = `min(max(28px, ${cx - 24}px), calc(100% - 28px))`;
 
   const shownBody = !onTab
-    ? `Open ${cur.s.tabLabel} first — tap the marked tab below, I will continue there.`
+    ? navSel ? say(`Tap ${cur.s.tabLabel} at the bottom.`, `Koona ${cur.s.tabLabel} wansi.`) : say('Tap the yellow button.', 'Koona eppeesa erya kyenvu.')
     : cur.s.body;
 
   return (
@@ -395,7 +406,7 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
               <div className="relative -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
                 <span className="absolute top-1 inline-flex h-12 w-12 rounded-full bg-gold-brand/60 animate-ping" />
                 <MousePointerClick className="relative w-8 h-8 text-gold-brand animate-bounce drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
-                <span className="relative mt-1 text-[10px] font-black uppercase tracking-widest text-black bg-gold-brand rounded-md px-2 py-0.5">Tap</span>
+                <span className="relative mt-1 text-[10px] font-black uppercase tracking-widest text-black bg-gold-brand rounded-md px-2 py-0.5">{say('Tap', 'Koona')}</span>
               </div>
             </div>
           )}
@@ -418,17 +429,17 @@ export default function FirstSaleTour({ onDone, onNavigate, signals }: TourProps
               ))}
             </div>
           </div>
-          <p className="text-[10px] font-black text-gold-brand uppercase tracking-widest">{ch.title} • {inPos + 1} of {inCh.length}</p>
-          <h3 className="text-sm font-black text-white uppercase tracking-wider mt-0.5">{!onTab ? `Open ${cur.s.tabLabel}` : cur.s.title}</h3>
-          <p className="text-xs text-zinc-300 font-bold mt-1 leading-relaxed">{shownBody}</p>
+          <p className="text-xs font-bold text-gold-brand">{ch.title} • {inPos + 1}/{inCh.length}</p>
+          <h3 className="text-lg font-black text-white mt-0.5">{!onTab ? say(`Open ${cur.s.tabLabel}`, `Ggulawo ${cur.s.tabLabel}`) : cur.s.title}</h3>
+          <p className="text-base text-zinc-300 mt-1 leading-snug">{shownBody}</p>
           <div className="flex gap-2 mt-4">
             <button onClick={runPrimary}
               className="flex-1 h-11 rounded-xl text-xs font-black uppercase tracking-wider transition-all active:scale-95 cursor-pointer bg-gold-brand text-black">
-              {!onTab ? `Open ${cur.s.tabLabel}` : cur.s.primaryRun === 'finish' ? 'Finish' : cur.s.primaryLabel}
+              {!onTab ? say(`Open ${cur.s.tabLabel}`, `Ggulawo ${cur.s.tabLabel}`) : cur.s.primaryRun === 'finish' ? say('Finish', 'Maliriza') : cur.s.primaryLabel}
             </button>
             <button onClick={finish}
               className="h-11 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all active:scale-95 cursor-pointer border border-zinc-700 text-zinc-400">
-              Skip
+              {say('Skip', 'Buuka')}
             </button>
           </div>
         </div>

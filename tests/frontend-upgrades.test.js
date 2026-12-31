@@ -250,8 +250,8 @@ test('one PIN per person: the lock screen asks whose PIN it is', () => {
   // Pre-auth, rate limited exactly like the seller switcher, and it answers
   // with the person AND their role token.
   const unlock = server.match(/app\.post\('\/api\/staff\/unlock'[\s\S]*?\n\}\)\);/)?.[0] || '';
-  assert.match(unlock, /'staff:' \+ attemptKey\(clientIp\(req\)\)/);
-  assert.match(unlock, /recordPinFailure\(key, now\)/);
+  assert.match(unlock, /takePinGuess\(req, 'staff'\)/);
+  assert.ok(unlock.indexOf('takePinGuess') < unlock.indexOf('verifyStoredPin'), 'the guess is counted before the PIN is checked');
   assert.match(unlock, /verifyStoredPin\(row\.pin_hash, pin\)/);
   assert.match(unlock, /ambiguous: true/);
   assert.match(unlock, /signToken\(person\.role, person\.id\)/);
@@ -414,7 +414,7 @@ test('the boot payload no longer hands sellers the manager-only money tables', (
   assert.match(boot, /const bootIsManager = await requestIsManager\(req\)/);
   assert.match(boot, /momoTransfers: bootIsManager \? momoTransfers : \[\]/);
   assert.match(boot, /creditPayments: bootIsManager \? creditPayments : \[\]/);
-  assert.match(boot, /managerOnlyHidden: bootIsManager \? \[\] : \['momoTransfers', 'creditPayments'\]/);
+  assert.match(boot, /managerOnlyHidden: bootIsManager \? \[\] : \['momoTransfers', 'creditPayments', 'supplierPrices'\]/);
   // The empty stand-in must NOT be cached, or a seller reads it as a day with
   // no money moved — the exact lie the blocked banner prevents.
   assert.match(app, /if \(hidden\.includes\('momoTransfers'\)\) \{/);

@@ -1,7 +1,7 @@
 // Pieces shared by BOSS Buy and the shop pages.
 import { createContext, useContext, type MouseEvent, type ReactNode } from 'react';
 import { Smartphone, Tv, Armchair, CookingPot, Shirt, Utensils, Bike, BookOpen, Wrench, Shapes, MapPin, type LucideIcon } from 'lucide-react';
-import { categoryOf, itemPath, money, posted, type BuyItem, type Lang } from './items';
+import { categoryOf, itemPath, posted, priceText, type BuyItem, type Lang } from './items';
 
 export const HELP = '256727790003'; // WhatsApp only, the number on imac.design.
 export const LangContext = createContext<{ lang: Lang; setLang: (lang: Lang) => void }>({ lang: 'en', setLang: () => {} });
@@ -61,7 +61,7 @@ export function Card({ item, onOpen }: { item: BuyItem; onOpen?: () => void }) {
         <Picture item={item} />
         {item.condition && <span className="m-tag">{item.condition === 'new' ? say('New', 'Kipya') : say('Used', 'Kikozeseddwako')}</span>}
       </span>
-      <span className="m-price">{item.from && <small>{say('From', 'Okuva ku')} </small>}{money(item.price)}</span>
+      <span className="m-price">{item.from && <small>{say('From', 'Okuva ku')} </small>}{priceText(item.price, lang)}</span>
       {item.photo && <span className="m-name">{item.name}</span>}
       <span className="m-where"><MapPin aria-hidden="true" /><span>{[item.place.split(',')[0], posted(item.posted, lang)].filter(Boolean).join(' · ')}</span></span>
     </>

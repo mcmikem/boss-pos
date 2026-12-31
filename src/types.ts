@@ -28,6 +28,7 @@ export interface Product {
   name: string;
   category: string;
   cost: number;
+  costHidden?: boolean; // the server left the buying price out for this login; 0 here means "not shown"
   stockUnit?: string;
   price: number;
   stockQty: number;

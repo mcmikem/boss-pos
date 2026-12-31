@@ -1,3 +1,4 @@
+import { listenForTouch } from './utils/feedback';
 import {StrictMode, useEffect, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
@@ -31,6 +32,7 @@ function MainTarget({ children }: { children: ReactNode }) {
   return children;
 }
 
+listenForTouch();
 root.render(
   <StrictMode>
     <MainTarget>

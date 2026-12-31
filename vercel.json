@@ -88,7 +88,13 @@
     },
     {
       "source": "/buy/item/(.*)",
-      "has": [{ "type": "header", "key": "user-agent", "value": ".*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|TelegramBot|LinkedInBot).*" }],
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|TelegramBot|LinkedInBot).*"
+        }
+      ],
       "destination": "/api"
     },
     {
@@ -108,6 +114,41 @@
     {
       "path": "/api/cron/backup",
       "schedule": "0 3 * * *"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "bossbuy.imac.design"
+        }
+      ],
+      "destination": "/buy",
+      "permanent": false
+    },
+    {
+      "source": "/buy",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.bosspos.imac.design"
+        }
+      ],
+      "destination": "https://bossbuy.imac.design/buy",
+      "permanent": false
+    },
+    {
+      "source": "/buy/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.bosspos.imac.design"
+        }
+      ],
+      "destination": "https://bossbuy.imac.design/buy/:path*",
+      "permanent": false
     }
   ]
 }

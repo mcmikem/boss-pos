@@ -160,7 +160,7 @@ export default function EateryPricing({ products, onUpdateProduct, formatCurrenc
                     <div className="min-w-0">
                       <p className="text-sm font-black text-white truncate">{p.name}</p>
                       <p className="text-[10px] text-zinc-500 font-bold mt-0.5">
-                        Cost {formatCurrency(eff)} • Sell {formatCurrency(p.price)}
+                        {p.costHidden && !hasRecipe ? '' : `Cost ${formatCurrency(eff)} • `}Sell {formatCurrency(p.price)}
                       </p>
                     </div>
                   </div>

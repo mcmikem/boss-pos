@@ -2,6 +2,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Camera, X, Check, Clock3 } from 'lucide-react';
 import { CATEGORIES, Card, go, HELP, useSay, WhatsAppIcon } from './ui';
+import { shrink } from './photo';
 import { itemPath, money, type BuyItem } from './items';
 
 interface Mine { id: string; key: string; name: string; price: number; phone?: string }
@@ -9,24 +10,6 @@ const MINE = 'boss_buy_mine';
 const DRAFT = 'boss_buy_draft';
 const read = <T,>(key: string, fallback: T): T => { try { return JSON.parse(localStorage.getItem(key) || '') as T; } catch { return fallback; } };
 const write = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private window */ } };
-
-/** A phone photo is several megabytes; buyers on data need far less. */
-async function shrink(file: File): Promise<string> {
-  const original = await new Promise<string>((done, fail) => {
-    const reader = new FileReader();
-    reader.onload = () => done(String(reader.result));
-    reader.onerror = () => fail(new Error());
-    reader.readAsDataURL(file);
-  });
-  const image = new Image();
-  await new Promise<void>((done, fail) => { image.onload = () => done(); image.onerror = () => fail(new Error()); image.src = original; });
-  const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(image.width * scale);
-  canvas.height = Math.round(image.height * scale);
-  canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.82);
-}
 
 async function send<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -183,11 +166,15 @@ export function MyItems() {
   const say = useSay();
   const [mine, setMine] = useState<Mine[]>(() => {
     const list = read<Mine[]>(MINE, []);
-    // A take-down link sent to another phone brings the item with it.
-    const [id, key] = (new URLSearchParams(window.location.search).get('remove') || '').split('.');
-    return id && key && !list.some((m) => m.id === id) ? [{ id, key, name: '', price: 0 }, ...list] : list;
+    // We post for some sellers and send them this link; from then on the item is theirs to manage here.
+    const [id, key] = (new URLSearchParams(window.location.search).get('remove') || window.location.hash.slice(1)).split('.');
+    if (!id || !key || list.some((m) => m.id === id)) return list;
+    const all = [{ id, key, name: '', price: 0 }, ...list].slice(0, 20);
+    write(MINE, all);
+    return all;
   });
   const [status, setStatus] = useState<Record<string, string>>({});
+  const [names, setNames] = useState<Record<string, string>>({});
   const [prices, setPrices] = useState<Record<string, number>>({});
   const [failed, setFailed] = useState(false);
   const [sure, setSure] = useState('');
@@ -195,8 +182,8 @@ export function MyItems() {
 
   useEffect(() => {
     if (!mine.length) return;
-    send<{ statuses: Record<string, string>; prices: Record<string, number> }>('/api/public/buy/mine', { items: mine.map(({ id, key }) => ({ id, key })) })
-      .then((r) => { setStatus(r.statuses); setPrices(r.prices || {}); setFailed(false); }, () => setFailed(true));
+    send<{ statuses: Record<string, string>; prices: Record<string, number>; names: Record<string, string> }>('/api/public/buy/mine', { items: mine.map(({ id, key }) => ({ id, key })) })
+      .then((r) => { setStatus(r.statuses); setPrices(r.prices || {}); setNames(r.names || {}); setFailed(false); }, () => setFailed(true));
   }, [mine]);
 
   const reprice = async (e: FormEvent, item: Mine) => {
@@ -235,7 +222,7 @@ export function MyItems() {
           <button type="button" className="m-btn" onClick={() => go('/buy/sell')}>{say('Sell something', 'Tunda ekintu')}</button></div>
       )}
       <ul>{mine.map((saved) => {
-        const m = { ...saved, price: prices[saved.id] || saved.price };
+        const m = { ...saved, name: saved.name || names[saved.id] || '', price: prices[saved.id] || saved.price };
         const up = status[m.id] === 'approved' || status[m.id] === 'waiting';
         const link = `${window.location.origin}${itemPath(m)}`;
         return (

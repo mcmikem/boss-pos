@@ -4,11 +4,25 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { accountPhone } from './shops.js';
 
 export const MAX_SHOWN = 200;
+export const MAX_SERVICES = 20;
 const SLUG = /^[a-z0-9-]{3,60}$/;
 
 export function slugFor(name) {
   const base = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
   return base.length >= 3 ? base : 'shop';
+}
+
+/** Work a shop does for people: a name, a price if there is a fixed one, a photo. */
+function readServices(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : []).flatMap((s) => {
+    const id = String(s?.id || '');
+    const name = String(s?.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!/^[a-z0-9]{6,20}$/.test(id) || !name || seen.has(id)) return [];
+    seen.add(id);
+    const price = Math.round(Number(s.price));
+    return [{ id, name, price: price > 0 && price <= 1e10 ? price : 0, photo: /^\/uploads\/[\w-]+\.(jpe?g|png|webp)$/i.test(s.photo) ? s.photo : '' }];
+  }).slice(0, MAX_SERVICES);
 }
 
 export function readPage(value) {
@@ -22,6 +36,8 @@ export function readPage(value) {
     phone: String(page.phone || ''),
     place: String(page.place || ''),
     call: page.call !== false,
+    about: String(page.about || '').slice(0, 400),
+    services: readServices(page.services),
     items: Array.isArray(page.items) ? page.items.map(String).slice(0, MAX_SHOWN) : [],
   };
 }
@@ -42,6 +58,9 @@ export function publicProduct(row, slug) {
     photo: row.imageurl ? `/api/public/shop/${slug}/photo/${encodeURIComponent(row.id)}` : '',
   };
 }
+
+/** A service's photo goes through the shop's address, like a product's. */
+export const publicService = ({ id, name, price, photo }, slug) => ({ id, name, price, photo: photo ? `/api/public/shop/${slug}/photo/service-${id}` : '' });
 
 /** Settings are stored as text, sometimes JSON-quoted. */
 const text = (value) => {
@@ -83,10 +102,12 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
         const products = await sql`SELECT id, name, category, price, variants, imageurl FROM products WHERE deleted = false ORDER BY name`;
         const shown = new Set(page.items);
         const shop = settings.shopName || 'Shop';
+        const from = { kind: 'shop', place: page.place, seller: shop, phone: page.phone, call: page.call, details: '', shop: `/s/${slug}`, photos: [], condition: '', negotiable: false, posted: '', checked: false };
+        for (const s of page.services) items.push({ ...from, ...publicService(s, slug), id: `${slug}:service-${s.id}`, from: false, category: 'services', group: '' });
         for (const row of products) {
           if (!shown.has(String(row.id))) continue;
           const item = publicProduct(row, slug);
-          items.push({ kind: 'shop', id: `${slug}:${row.id}`, name: item.name, price: item.price, from: item.from, photo: item.photo, place: page.place, seller: shop, phone: page.phone, call: page.call, details: '', shop: `/s/${slug}`, photos: [], category: '', group: item.category, condition: '', negotiable: false, posted: '', checked: false });
+          items.push({ ...from, id: `${slug}:${row.id}`, name: item.name, price: item.price, from: item.from, photo: item.photo, category: '', group: item.category });
         }
       });
     }
@@ -102,6 +123,8 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
       phone: page.phone,
       call: page.call,
       place: page.place,
+      about: page.about,
+      services: page.services.map((s) => publicService(s, page.slug)),
       // The upload's own address holds the shop id, so the logo is passed through too.
       logo: text(settings.receiptLogoUrl).startsWith('/uploads/') ? `/api/public/shop/${page.slug}/logo` : '',
       opens: clock(settings.openTime),
@@ -124,6 +147,8 @@ export function registerShopPagePublic(app, { sql, mainSql, asHandler, openShop 
   }));
 
   app.get('/api/public/shop/:slug/photo/:id', withPage(async (req, res, page, _settings, missing) => {
+    const service = page.services.find((s) => `service-${s.id}` === String(req.params.id));
+    if (service) return sendUpload(res, service.photo, missing);
     if (!page.items.includes(String(req.params.id))) return missing();
     const [product] = await sql`SELECT imageurl FROM products WHERE id=${String(req.params.id)} AND deleted = false`;
     await sendUpload(res, product?.imageurl, missing);
@@ -147,7 +172,8 @@ export function registerShopPageOwner(app, { sql, mainSql, asHandler, requireMan
   app.put('/api/shop-page', requireManager, asHandler(async (req, res) => {
     const { page: before, shopName } = await load();
     const body = req.body || {};
-    const page = readPage(JSON.stringify({ ...before, on: body.on ?? before.on, buy: body.buy ?? before.buy, phone: body.phone ?? before.phone, place: body.place ?? before.place, call: body.call ?? before.call, items: body.items ?? before.items }));
+    const page = readPage(JSON.stringify({ ...before, on: body.on ?? before.on, buy: body.buy ?? before.buy, phone: body.phone ?? before.phone, place: body.place ?? before.place, call: body.call ?? before.call, items: body.items ?? before.items, about: body.about ?? before.about, services: body.services ?? before.services }));
+    page.about = page.about.trim();
     page.place = page.place.trim().slice(0, 80);
     page.phone = page.phone.trim().slice(0, 20);
     if (page.on && !accountPhone(page.phone)) return res.status(400).json({ error: 'Enter the WhatsApp number buyers should use, like 0772 123456' });
@@ -245,6 +271,29 @@ const ensureTable = (mainSql) => (ready ||= (async () => {
   )`;
 })().catch((e) => { ready = undefined; throw e; }));
 
+/** Checks and keeps one item. `checked` is an item the admin posts for a seller: it goes straight up. */
+async function saveListing(mainSql, renderPhoto, body, { ip, checked = false, allowed = async () => true }) {
+  const no = (status, error, field) => ({ status, body: field ? { field, error } : { error } });
+  const { listing, error, field } = readListing(body);
+  const sent = (Array.isArray(body?.photos) ? body.photos : []).slice(0, MAX_PHOTOS).map(String);
+  if (!sent.length) return no(400, 'Add a photo of what you are selling', 'photos');
+  if (error) return no(400, error, field);
+  const raw = sent.map((data) => Buffer.from(data.slice(data.indexOf(',') + 1), 'base64'));
+  if (raw.some((r) => r.length > MAX_PHOTO)) return no(400, 'That photo is too big. Try another one', 'photos');
+  if (!await allowed(listing.phone)) return no(429, 'You have posted enough for now. Try again later');
+
+  const small = await renderPhoto(raw[0], { edge: 480, quality: 76, square: true });
+  const big = [];
+  for (const r of raw) big.push(await renderPhoto(r, { edge: 1200, quality: 78 }));
+  if (!small || big.some((b) => !b)) return no(400, 'That file is not a photo', 'photos');
+  const id = randomBytes(8).toString('hex');
+  const key = randomBytes(16).toString('hex');
+  for (const [n, data] of big.entries()) await mainSql`INSERT INTO listing_photos (listing_id, n, data) VALUES (${id}, ${n}, ${data})`;
+  await mainSql`INSERT INTO listings (id, name, price, place, seller, phone, details, category, condition, negotiable, photos, photo, remove_hash, ip_hash, status, phone_ok, created_at)
+    VALUES (${id}, ${listing.name}, ${listing.price}, ${listing.place}, ${listing.seller}, ${listing.phone}, ${listing.details}, ${listing.category}, ${listing.condition}, ${listing.negotiable}, ${big.length}, ${small}, ${hash(key)}, ${ip}, ${checked ? 'approved' : 'waiting'}, ${checked}, ${new Date().toISOString()})`;
+  return { status: 201, body: { id, key, phone: listing.phone } };
+}
+
 /** Buyers and sellers have no account, so these sit before the token check. */
 export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderPhoto, shopItems }) {
   const route = (serve) => asHandler(async (req, res) => {
@@ -287,32 +336,17 @@ export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderPho
   }));
 
   app.post('/api/public/buy', route(async (req, res) => {
-    const { listing, error, field } = readListing(req.body);
-    const sent = (Array.isArray(req.body?.photos) ? req.body.photos : []).slice(0, MAX_PHOTOS).map(String);
-    if (!sent.length) return res.status(400).json({ field: 'photos', error: 'Add a photo of what you are selling' });
-    if (error) return res.status(400).json({ field, error });
-    const raw = sent.map((data) => Buffer.from(data.slice(data.indexOf(',') + 1), 'base64'));
-    if (raw.some((r) => r.length > MAX_PHOTO)) return res.status(400).json({ field: 'photos', error: 'That photo is too big. Try another one' });
-
     const ip = hash(clientIp(req)).slice(0, 24);
-    const [today] = await mainSql`SELECT COUNT(*)::int AS n FROM listings WHERE ip_hash=${ip} AND created_at > ${since(1)}`;
-    const [mine] = await mainSql`SELECT COUNT(*)::int AS n FROM listings WHERE phone=${listing.phone} AND status IN ('waiting','approved') AND created_at > ${since(LISTING_DAYS)}`;
-    if (today.n >= PER_DAY || mine.n >= PER_PHONE) return res.status(429).json({ error: 'You have posted enough for now. Try again later' });
-
-    const small = await renderPhoto(raw[0], { edge: 480, quality: 76, square: true });
-    const big = [];
-    for (const r of raw) big.push(await renderPhoto(r, { edge: 1200, quality: 78 }));
-    if (!small || big.some((b) => !b)) return res.status(400).json({ field: 'photos', error: 'That file is not a photo' });
-    const id = randomBytes(8).toString('hex');
-    const key = randomBytes(16).toString('hex');
-    for (const [n, data] of big.entries()) await mainSql`INSERT INTO listing_photos (listing_id, n, data) VALUES (${id}, ${n}, ${data})`;
-    await mainSql`INSERT INTO listings (id, name, price, place, seller, phone, details, category, condition, negotiable, photos, photo, remove_hash, ip_hash, created_at)
-      VALUES (${id}, ${listing.name}, ${listing.price}, ${listing.place}, ${listing.seller}, ${listing.phone}, ${listing.details}, ${listing.category}, ${listing.condition}, ${listing.negotiable}, ${big.length}, ${small}, ${hash(key)}, ${ip}, ${new Date().toISOString()})`;
-    res.status(201).json({ id, key });
+    const made = await saveListing(mainSql, renderPhoto, req.body, { ip, allowed: async (phone) => {
+      const [today] = await mainSql`SELECT COUNT(*)::int AS n FROM listings WHERE ip_hash=${ip} AND created_at > ${since(1)}`;
+      const [mine] = await mainSql`SELECT COUNT(*)::int AS n FROM listings WHERE phone=${phone} AND status IN ('waiting','approved') AND created_at > ${since(LISTING_DAYS)}`;
+      return today.n < PER_DAY && mine.n < PER_PHONE;
+    } });
+    res.status(made.status).json(made.body);
   }));
 
   const owns = async (id, key) => {
-    const [row] = await mainSql`SELECT remove_hash, status, price, created_at FROM listings WHERE id=${String(id)}`;
+    const [row] = await mainSql`SELECT remove_hash, name, status, price, created_at FROM listings WHERE id=${String(id)}`;
     return row && timingSafeEqual(Buffer.from(hash(key || '')), Buffer.from(row.remove_hash)) ? row : null;
   };
 
@@ -321,13 +355,15 @@ export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderPho
     const asked = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 20);
     const statuses = {};
     const prices = {};
+    const names = {};
     for (const { id, key } of asked) {
       const row = await owns(id, key);
       if (!row) continue;
       statuses[String(id)] = row.status === 'approved' && row.created_at < since(LISTING_DAYS) ? 'ended' : row.status;
       prices[String(id)] = Number(row.price);
+      names[String(id)] = row.name;
     }
-    res.json({ statuses, prices });
+    res.json({ statuses, prices, names });
   }));
 
   // Only the price: new words or photos would need checking again.
@@ -356,7 +392,7 @@ export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderPho
     const item = mine ? { ...mine, photo: `/api/public/buy/${id}/photo${mine.photos ? '/0' : ''}` } : id.includes(':') ? (await shopItems()).find((i) => i.id === id) : null;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(previewPage(item ? {
-      title: `${item.name}, USh ${Number(item.price).toLocaleString('en-US')}`,
+      title: Number(item.price) > 0 ? `${item.name}, USh ${Number(item.price).toLocaleString('en-US')}` : item.name,
       text: `${item.place ? `${item.place}. ` : ''}See it on BOSS Buy and talk to the seller on WhatsApp.`,
       image: `${base}${item.photo || '/market/share.jpg'}`, url: `${base}/buy/item/${encodeURIComponent(id)}`,
     } : { title: 'BOSS Buy', text: 'Buy and sell with shops and people in Uganda.', image: `${base}/market/share.jpg`, url: `${base}/buy` }));
@@ -364,7 +400,16 @@ export function registerBuyPublic(app, { mainSql, asHandler, clientIp, renderPho
 }
 
 /** Nothing a person posts is shown until the BOSS admin approves it here. */
-export function registerBuyAdmin(app, { mainSql, asHandler, requireSuperAdmin }) {
+export function registerBuyAdmin(app, { mainSql, asHandler, requireSuperAdmin, renderPhoto }) {
+  // For sellers who send us a photo on WhatsApp instead of filling the form.
+  app.post('/api/admin/listings', requireSuperAdmin, asHandler(async (req, res) => {
+    if (!buyEnabled()) return res.status(404).json({ error: 'BOSS Buy is not open yet' });
+    if (req.body?.phoneOk !== true) return res.status(400).json({ field: 'phoneOk', error: 'Talk to the seller on this number first' });
+    await ensureTable(mainSql);
+    const made = await saveListing(mainSql, renderPhoto, req.body, { ip: 'admin', checked: true });
+    res.status(made.status).json(made.body);
+  }));
+
   app.get('/api/admin/listings', requireSuperAdmin, asHandler(async (_req, res) => {
     if (!buyEnabled()) return res.json({ open: false, listings: [] });
     await ensureTable(mainSql);

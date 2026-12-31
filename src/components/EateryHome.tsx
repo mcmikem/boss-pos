@@ -22,11 +22,12 @@ interface EateryHomeProps {
   // Blind cashier close: quantities stay visible (the kitchen needs them),
   // money figures render as •••.
   hideMoney?: boolean;
+  hideProfit?: boolean;
 }
 
 export default function EateryHome({
   products, productionRegisters, sales, wastageLogs,
-  formatCurrency, onBackSell, onLogProduction, onCloseKitchen, hideMoney = false,
+  formatCurrency, onBackSell, onLogProduction, onCloseKitchen, hideMoney = false, hideProfit = false,
 }: EateryHomeProps) {
   const cash = (v: number): string => (hideMoney ? '•••' : formatCurrency(v));
   const today = todayLocalKey();
@@ -113,7 +114,7 @@ export default function EateryHome({
             <Wallet className="w-3 h-3" /> Money
           </p>
           <p className="text-lg font-black text-white font-display mt-1 tabular-nums">{cash(money.revenue)}</p>
-          <p className="text-[10px] text-zinc-500 font-bold uppercase">kept before spending {cash(money.dishProfit)}</p>
+          {!hideProfit && <p className="text-[10px] text-zinc-500 font-bold uppercase">kept before spending {cash(money.dishProfit)}</p>}
         </div>
       </div>
 

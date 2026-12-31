@@ -9,7 +9,7 @@ import { defaultEfrisConfig, sanitizeEfrisConfig, buildInvoicePayload, simulateS
 import { creditLimitDecision, normalizeCreditKey, summarizeCreditBalances } from './creditLimits.js';
 import { normalizeReportRange } from './reportRange.js';
 import { signupEnabled, currentShop, runInShop, shopAwareSql, shopDatabaseName, shopDatabaseUrl, accountPhone, accessUntil, extendedUntil, allowedWhenLapsed, SHOP_ID, TRIAL_DAYS, PRICE, FOUNDING_SHOPS, BUSINESS_TRADES, BUSINESS_AREAS, STARTER_ITEMS } from './shops.js';
-import { TILL_ROLE, managerAllowed, MANAGER_REQUIRED_CODE, selfUndoAllowed, pinFailure, lockMessage, ownEntryToday } from './authz.js';
+import { TILL_ROLE, managerAllowed, MANAGER_REQUIRED_CODE, selfUndoAllowed, pinFailure, pinCounters, lockMessage, ownEntryToday, hideCosts, lineCost, keepHiddenCosts, SELLER_HISTORY_MS } from './authz.js';
 import { aggregateSaleLines, saleTotals, validatePayment, validateProductIdentity, discountRequiresManager, actorContext, structuredMetadata, buildAgingReport, normalizeBarcode, normalizeImei, roundMoney, inspectSaleIntegrity } from './businessRules.js';
 import { validatePurchaseOrder, validateGoodsReceipt, validateSettlement, validateCloseSession, validateHandover, validateExpense, validateCreditCollection, validateProductionPlan, validateSaleChangeRequest, planLineCost, parseProductRecipe, quantity, businessDate, recipeCostOnlyUpdate, isTillOwnedSettingsPayload, nearMissCategory } from './operationsRules.js';
 import { calculateCloseTotals, normalizeExpenseCategories, categoryRenameViolation, normalizePaymentMethod, validateSettlementTransition, validateExpenseTransition, validateReference, scopeValues } from './operationsBusiness.js';
@@ -1801,7 +1801,6 @@ async function sessionWriteGuard(req, res, next) {
 }
 
 // Rate limiting for brute-force protection (DB-backed so it survives cold starts).
-const LOCKOUT_FAILURES = 5;
 const LOCKOUT_MS = 30 * 1000;
 
 // PINs are stored as salted PBKDF2 (per-hash random salt, embedded in the
@@ -1871,34 +1870,50 @@ function attemptKey(ip) {
   return 'ip:' + sha256Hex(ip).slice(0, 24);
 }
 
-async function recordPinFailure(key, now) {
-  const rows = await sql`SELECT failures, lastfailedat FROM auth_attempts WHERE id=${key}`;
-  const next = pinFailure({ failures: Number(rows[0]?.failures || 0), lastFailedAt: parseInt(rows[0]?.lastfailedat || '0', 10), now, every: LOCKOUT_FAILURES });
-  const until = next.lockedUntil ? String(next.lockedUntil) : '';
-  await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${key}, ${next.failures}, ${String(now)}, ${until}) ON CONFLICT (id) DO UPDATE SET failures=${next.failures}, lastfailedat=${String(now)}, lockeduntil=${until}`;
+// Counts the guess BEFORE the PIN is checked, one at a time per row, so a burst
+// of guesses sent together cannot slip past the limit. A right PIN gives it back.
+async function takePinGuess(req, door) {
+  const header = String(req.headers['authorization'] || '');
+  const auth = header.startsWith('Bearer ') ? await verifyTokenPayload(header.slice(7)) : null;
+  const counters = pinCounters(door, attemptKey(clientIp(req)), auth);
+  const now = Date.now();
+  for (const c of counters) {
+    const [row] = await sql`SELECT lockeduntil FROM auth_attempts WHERE id=${c.key}`;
+    const until = parseInt(row?.lockeduntil || '0', 10);
+    if (until > now) return { waitMs: until - now };
+  }
+  for (const c of counters) if (!(await countPinGuess(c, now))) return { waitMs: 5000 };
+  return {
+    waitMs: 0,
+    async right() {
+      const ip = attemptKey(clientIp(req));
+      await sql`DELETE FROM auth_attempts WHERE id=${ip} OR id=${'staff:' + ip}`;
+      await sql`UPDATE auth_attempts SET failures=GREATEST(failures-1,0), lockeduntil='' WHERE id=${counters[1].key}`;
+    },
+  };
 }
 
-// A right PIN clears this connection's count at every PIN door: the lock screen
-// tries the staff PIN first and the shop PIN second, so one typo counts twice.
-async function clearPinFailures(req) {
-  const ip = attemptKey(clientIp(req));
-  await sql`DELETE FROM auth_attempts WHERE id=${ip} OR id=${'staff:' + ip}`;
+async function countPinGuess(counter, now) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const [row] = await sql`SELECT failures, lastfailedat, lockeduntil FROM auth_attempts WHERE id=${counter.key}`;
+    if (parseInt(row?.lockeduntil || '0', 10) > now) return false;
+    const failures = Number(row?.failures || 0);
+    const next = pinFailure({ ...counter, failures, lastFailedAt: parseInt(row?.lastfailedat || '0', 10), now });
+    const until = next.lockedUntil ? String(next.lockedUntil) : '';
+    const saved = await sql`INSERT INTO auth_attempts (id, failures, lastfailedat, lockeduntil) VALUES (${counter.key}, ${next.failures}, ${String(now)}, ${until})
+      ON CONFLICT (id) DO UPDATE SET failures=${next.failures}, lastfailedat=${String(now)}, lockeduntil=${until}
+      WHERE auth_attempts.failures=${failures} AND auth_attempts.lastfailedat=${row?.lastfailedat ?? ''} RETURNING id`;
+    if (saved.length) return true;
+  }
+  return false;
+}
+
+function refusePinGuess(res, waitMs) {
+  return res.status(429).json({ error: lockMessage(waitMs), code: 'RATE_LIMITED', retryAfterMs: waitMs });
 }
 
 // Verify a PIN and mint a token. Open (no PIN required on the server yet).
 app.post('/api/auth/verify', asHandler(async (req, res) => {
-  const key = attemptKey(clientIp(req));
-  const now = Date.now();
-  const attempts = await sql`SELECT failures, lockeduntil FROM auth_attempts WHERE id=${key}`;
-  const lockedUntil = attempts.length ? parseInt(attempts[0].lockeduntil || '0', 10) : 0;
-  if (lockedUntil > now) {
-    return res.status(429).json({
-      error: lockMessage(lockedUntil - now),
-      code: 'RATE_LIMITED',
-      retryAfterMs: lockedUntil - now,
-    });
-  }
-
   const { pin } = req.body || {};
   const rows = await sql`SELECT value FROM settings WHERE key='pinHash'`;
   const stored = rows.length ? rows[0].value : '';
@@ -1915,11 +1930,12 @@ app.post('/api/auth/verify', asHandler(async (req, res) => {
   }
   // The app asks with no PIN while starting up. That is not a guess.
   if (!String(pin || '')) return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
+  const guess = await takePinGuess(req, 'shop');
+  if (guess.waitMs) return refusePinGuess(res, guess.waitMs);
   if (!(await verifyStoredPin(stored, String(pin)))) {
-    await recordPinFailure(key, now);
     return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
   }
-  await clearPinFailures(req);
+  await guess.right();
   // Suspended shops cannot unlock (fail-open: any lookup error lets the till
   // through rather than locking a paying shop out on a DB hiccup).
   try {
@@ -1971,28 +1987,24 @@ app.get('/api/auth/status', asHandler(async (req, res) => {
 // the candidate names WITHOUT a token: the gate asks "which one?" and the app
 // re-verifies with the chosen id. No PIN, no token, no guessing.
 app.post('/api/staff/unlock', asHandler(async (req, res) => {
-  const key = 'staff:' + attemptKey(clientIp(req));
-  const now = Date.now();
-  const attempts = await sql`SELECT failures, lockeduntil FROM auth_attempts WHERE id=${key}`;
-  const lockedUntil = attempts.length ? parseInt(attempts[0].lockeduntil || '0', 10) : 0;
-  if (lockedUntil > now) {
-    return res.status(429).json({ error: lockMessage(lockedUntil - now), code: 'RATE_LIMITED' });
-  }
+  const guess = await takePinGuess(req, 'staff');
+  if (guess.waitMs) return refusePinGuess(res, guess.waitMs);
   const pin = String((req.body || {}).pin ?? '');
-  const fail = () => recordPinFailure(key, now);
   if (!/^\d{4}$/.test(pin)) {
-    await fail();
     return res.status(401).json({ error: 'PIN must be 4 digits', code: 'WRONG_PIN' });
   }
   const active = await sql`SELECT id, name, role, pin_hash FROM staff WHERE active=true`;
   const matches = [];
   for (const row of active) if (await verifyStoredPin(row.pin_hash, pin)) matches.push(row);
   if (!matches.length) {
-    await fail();
+    // The lock screen tries this door first. The shop PIN, or a shop with no
+    // staff yet, is not somebody guessing.
+    const [shopPin] = active.length ? await sql`SELECT value FROM settings WHERE key='pinHash'` : [];
+    if (!active.length || (shopPin?.value && await verifyStoredPin(shopPin.value, pin))) await guess.right();
     await audit('staff.failed', 'Failed till unlock (no staff PIN matched)');
     return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
   }
-  await clearPinFailures(req);
+  await guess.right();
   if (matches.length > 1) {
     // Same PIN on two accounts: ask who, do not hand out a token yet.
     return res.json({ ambiguous: true, staff: matches.map((row) => ({ id: row.id, name: row.name, role: row.role })) });
@@ -2117,6 +2129,7 @@ app.use((req, res, next) => {
     // revalidate response here can replay pre-sale stock and sales for minutes.
     res.setHeader('Cache-Control', req.path === '/api/boot' ? 'private, no-store' : 'private, max-age=30, stale-while-revalidate=300');
     res.setHeader('ETag', etag);
+    res.setHeader('Vary', 'Authorization');
     if (req.headers['if-none-match'] === etag) {
       res.status(304).end();
       return res;
@@ -2157,6 +2170,24 @@ app.use((req, res, next) => {
   };
   next();
 });
+
+// A seller's phone never receives what the shop pays for its goods. Added after
+// the ETag wrapper so the tag is made from what is really sent.
+app.use(asHandler(async (req, res, next) => {
+  if (!req.auth || await requestIsManager(req)) return next();
+  const send = res.json.bind(res);
+  res.json = (body) => send(hideCosts(body));
+  next();
+}));
+
+// Where a seller's view of past money starts; '' means no limit. A manager who
+// opens the Reports door for sellers has chosen to show them everything.
+async function sellerHistoryFrom(req) {
+  if (await requestIsManager(req)) return '';
+  const doors = await readSettingValue('cashierTabs');
+  if (Array.isArray(doors) && doors.includes('analytics')) return '';
+  return new Date(Date.now() - SELLER_HISTORY_MS).toISOString();
+}
 
 // Log out every device: bump the token version. Old tokens 401 immediately.
 // Manager-only: a cashier must not be able to log out the whole shop.
@@ -2434,6 +2465,8 @@ app.put('/api/products/:id', asHandler(async (req, res) => {
       });
     }
     body = { ...body, ...pinned.body };
+  } else {
+    body = keepHiddenCosts(body, current.cost, parseJson(current.variants, []) || []);
   }
   const serverUpdatedAt = current.updated_at;
   const clientUpdatedAt = body.updatedAt;
@@ -2521,6 +2554,7 @@ app.delete('/api/suppliers/:id', requireManager, asHandler(async (req, res) => {
 
 // === SUPPLIER PRICES (per-supplier quotes for price comparison) ===
 app.get('/api/supplier-prices', asHandler(async (req, res) => {
+  if (!(await requestIsManager(req))) return res.json([]);
   const rows = await sql`SELECT * FROM supplier_prices ORDER BY updated_at DESC`;
   res.json(rows.map(mapSupplierPrice));
 }));
@@ -2571,6 +2605,8 @@ app.get('/api/sales', asHandler(async (req, res) => {
   const effOffset = Math.max(0, parseInt(offset) || 0);
   let where = ' WHERE 1=1';
   const params = [];
+  const historyFrom = await sellerHistoryFrom(req);
+  if (historyFrom) { params.push(historyFrom); where += ` AND (timestamp >= $${params.length} OR COALESCE(customername,'') <> '')`; }
   if (range.from) { params.push(range.from); where += ` AND timestamp >= $${params.length}`; }
   if (range.to) { params.push(range.to); where += ` AND timestamp < $${params.length}`; }
   if (range.branch) { params.push(range.branch); where += ` AND branch = $${params.length}`; }
@@ -2625,7 +2661,7 @@ app.post('/api/sales', asHandler(async (req, res) => {
   const lineDiscount = roundMoney(items.reduce((sum, item) => sum + Number(item.lineDiscount || 0), 0));
   if (discountRequiresManager(totals.discount + lineDiscount, threshold) && !managerApproved) return res.status(403).json({ error: 'Manager approval is required for this discount', code: MANAGER_REQUIRED_CODE, threshold, discount: roundMoney(totals.discount + lineDiscount) });
   const productIds = [...new Set(items.map((item) => item.productId))];
-  const productRows = await sql.query(`SELECT id,name,deleted,isservice,price,variants FROM products WHERE id IN (${productIds.map((_, i) => `$${i + 1}`).join(',')})`, productIds);
+  const productRows = await sql.query(`SELECT id,name,deleted,isservice,price,cost,variants FROM products WHERE id IN (${productIds.map((_, i) => `$${i + 1}`).join(',')})`, productIds);
   const productMap = new Map(productRows.map((row) => [row.id, row]));
   // A line for a product the server has NEVER seen is a custom item made at the
   // till (its library save can be queued, blocked or offline). Register it as a
@@ -2672,6 +2708,15 @@ app.post('/api/sales', asHandler(async (req, res) => {
         reason: 'UNKNOWN_PRODUCT',
       })),
     });
+  }
+  // Sellers' phones do not hold costs, so the shop's own list fills them in.
+  // Job payments (repairs, tailoring, printing) carry the cost of that job.
+  if (!saleId.startsWith('svc-')) {
+    for (const item of items) {
+      const product = productMap.get(item.productId);
+      if (product?.cost == null || (managerApproved && item.unitCost > 0)) continue;
+      item.unitCost = roundMoney(lineCost(product, item.variantId, parseJson(product.variants, []) || []));
+    }
   }
   const serverNow = new Date().toISOString();
   const clientTs = s.timestamp && typeof s.timestamp === 'string' ? s.timestamp.slice(0, 30) : null;
@@ -3129,7 +3174,7 @@ app.post('/api/reconcile', (req, res, next) => {
   });
 }));
 
-app.get('/api/reconcile', asHandler(async (req, res) => {
+app.get('/api/reconcile', requireManager, asHandler(async (req, res) => {
   const salesRows = await sql`SELECT id, ordernumber, timestamp, subtotal, discount, total, items, split, paymentmethod, refunded, voided FROM sales`;
   const mismatches = salesRows.map((row) => {
     const check = inspectSaleIntegrity(row);
@@ -3478,6 +3523,8 @@ app.get('/api/expenses', asHandler(async (req, res) => {
   const effOffset = Math.max(0, parseInt(req.query.offset) || 0);
   let where = ' WHERE 1=1';
   const params = [];
+  const historyFrom = await sellerHistoryFrom(req);
+  if (historyFrom) { params.push(historyFrom); where += ` AND timestamp >= $${params.length}`; }
   if (from) { params.push(from); where += ` AND timestamp >= $${params.length}`; }
   if (to) { params.push(to); where += ` AND timestamp < $${params.length}`; }
   if (branch) { params.push(branch); where += ` AND branch = $${params.length}`; }
@@ -5442,6 +5489,9 @@ app.post('/api/production-register', asHandler(async (req, res) => {
     product = rows[0];
   }
   const qty = qtyResult.value;
+  // No recipe and no cost means the seller's phone could not show one, not that
+  // the batch was free. With a recipe, zero is real: made from stock on hand.
+  if (product && !product.recipe && !(Number(p.costEach) > 0) && !(Number(p.total) > 0)) { p.costEach = undefined; p.total = undefined; }
   const costEach = Math.max(0, Number(p.costEach ?? product?.cost ?? 0) || 0);
   const total = Math.max(0, Number(p.total ?? qty * costEach) || 0);
   const id = String(p.id || `pr-${randomUUID()}`).slice(0, 160);
@@ -5510,6 +5560,7 @@ app.post('/api/wastage-log', asHandler(async (req, res) => {
   const qty = qtyResult.value;
   const available = product ? Number(product.stockqty || 0) : null;
   if (product && reason === 'expired' && available < qty) return res.status(409).json({ error: 'Wastage quantity exceeds current stock', code: 'INSUFFICIENT_STOCK', available, requestedQty: qty, shortBy: roundQuantity(qty - available), productId: String(w.productId) });
+  if (product && Number(product.cost) > 0 && !(await requestIsManager(req))) { w.costEach = Number(product.cost); w.lossAmount = undefined; }
   const costEachRaw = Number(w.costEach ?? product?.cost ?? 0);
   if (!Number.isFinite(costEachRaw) || costEachRaw < 0) return res.status(400).json({ error: 'costEach must be a non-negative number', code: 'INVALID_AMOUNT' });
   const costEach = roundMoney(costEachRaw);
@@ -5848,7 +5899,9 @@ app.get('/api/close-summaries', asHandler(async (req, res) => {
   const actor = await requestActor(req);
   const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 50));
   let rows = [];
-  if (actor.id && scope !== 'all') {
+  if (!(await requestIsManager(req))) {
+    rows = actor.id ? await sql`SELECT * FROM close_summaries WHERE sent_by=${actor.id} OR recipient_id=${actor.id} ORDER BY created_at DESC LIMIT ${limit}` : [];
+  } else if (actor.id && scope !== 'all') {
     rows = await sql`SELECT * FROM close_summaries WHERE recipient_id=${actor.id} OR recipient_id IS NULL ORDER BY created_at DESC LIMIT ${limit}`;
   } else {
     rows = await sql`SELECT * FROM close_summaries ORDER BY created_at DESC LIMIT ${limit}`;
@@ -5935,12 +5988,14 @@ app.get('/api/boot', asHandler(async (req, res) => {
   // omitted and flagged, so the screen can say "not available on this session"
   // instead of showing an empty day as if nothing moved.
   const bootIsManager = await requestIsManager(req);
+  const historyFrom = await sellerHistoryFrom(req);
   const [products, suppliers, supplierPrices, sales, expenses, creditPayments, creditEats, productionRegisters, wastageLogs, momoTransfers, staff, customers, counts] = await Promise.all([
     sql`SELECT * FROM products WHERE deleted = false`.then(r => r.map(mapProduct)),
     sql`SELECT * FROM suppliers`.then(r => r.map(mapSupplier)),
     sql`SELECT * FROM supplier_prices`.then(r => r.map(mapSupplierPrice)),
-    sql`SELECT * FROM sales ORDER BY timestamp DESC LIMIT ${BOOT_SALE_CAP}`.then(r => r.map(mapSale)),
-    sql`SELECT * FROM expenses ORDER BY timestamp DESC LIMIT ${BOOT_SALE_CAP}`,
+    // Named customers stay whatever the date: rewards and debts count from them.
+    sql`SELECT * FROM sales WHERE timestamp >= ${historyFrom} OR COALESCE(customername,'') <> '' ORDER BY timestamp DESC LIMIT ${BOOT_SALE_CAP}`.then(r => r.map(mapSale)),
+    sql`SELECT * FROM expenses WHERE timestamp >= ${historyFrom} ORDER BY timestamp DESC LIMIT ${BOOT_SALE_CAP}`,
     sql`SELECT * FROM credit_payments ORDER BY createdat DESC`.then(r => r.map(mapCreditPayment)),
     sql`SELECT * FROM credit_eats ORDER BY date DESC, createdat DESC`.then(r => r.map(mapCreditEat)),
     sql`SELECT * FROM production_register ORDER BY date DESC, createdat DESC`.then(r => r.map(mapProductionRegister)),
@@ -5957,7 +6012,7 @@ app.get('/api/boot', asHandler(async (req, res) => {
   const salesWithBalances = sales.map((sale) => withCreditBalance(sale, saleBalances));
   maybeAutoBackup().catch(() => {});
   res.json({
-    products, suppliers, supplierPrices, sales: salesWithBalances, expenses,
+    products, suppliers, supplierPrices: bootIsManager ? supplierPrices : [], sales: salesWithBalances, expenses,
     creditPayments: bootIsManager ? creditPayments : [],
     creditEats,
     // A seller counts the drawer, so their phone needs the debts paid lately
@@ -5969,7 +6024,7 @@ app.get('/api/boot', asHandler(async (req, res) => {
     productionRegisters, wastageLogs,
     momoTransfers: bootIsManager ? momoTransfers : [],
     staff, customers, settings: obj,
-    managerOnlyHidden: bootIsManager ? [] : ['momoTransfers', 'creditPayments'],
+    managerOnlyHidden: bootIsManager ? [] : ['momoTransfers', 'creditPayments', 'supplierPrices'],
     // Tells the client the history list was capped (aggregates still exact via
     // /api/summary, older rows are one pageable query away).
     salesTruncated: (counts[0]?.sales_total || 0) > BOOT_SALE_CAP,
@@ -6016,7 +6071,9 @@ app.get('/api/stock-movements', asHandler(async (req, res) => {
 app.get('/api/summary', asHandler(async (req, res) => {
   const range = normalizeReportRange(req.query);
   if (range.error) return res.status(400).json({ error: range.error });
-  const { from, to, branch } = range;
+  const { to, branch } = range;
+  const historyFrom = await sellerHistoryFrom(req);
+  const from = historyFrom && !(range.from > historyFrom) ? historyFrom : range.from;
   const staffId = String(req.query.staffId || '').trim();
   const staffName = String(req.query.staffName || '').trim();
   const bucket = req.query.bucket;
@@ -7719,22 +7776,15 @@ app.post('/api/staff/:id/new-pin', requireManager, asHandler(async (req, res) =>
 }));
 
 app.post('/api/staff/verify', asHandler(async (req, res) => {
-  const key = 'staff:' + attemptKey(clientIp(req));
-  const now = Date.now();
-  const attempts = await sql`SELECT failures, lockeduntil FROM auth_attempts WHERE id=${key}`;
-  const lockedUntil = attempts.length ? parseInt(attempts[0].lockeduntil || '0', 10) : 0;
-  if (lockedUntil > now) {
-    return res.status(429).json({ error: lockMessage(lockedUntil - now), code: 'RATE_LIMITED' });
-  }
-  const fail = () => recordPinFailure(key, now);
+  const guess = await takePinGuess(req, 'staff');
+  if (guess.waitMs) return refusePinGuess(res, guess.waitMs);
   const { id, pin } = req.body || {};
   const rows = await sql`SELECT * FROM staff WHERE id=${String(id || '')} AND active=true`;
   if (!rows.length || !(await verifyStoredPin(rows[0].pin_hash, String(pin || '')))) {
-    await fail();
     await audit('staff.failed', `Failed staff login (${String(id || '').slice(0, 20)})`);
     return res.status(401).json({ error: 'Wrong PIN', code: 'WRONG_PIN' });
   }
-  await clearPinFailures(req);
+  await guess.right();
   await audit('staff.login', `${rows[0].name} (${rows[0].role}) started selling`);
   res.json({ ok: true, ...mapStaff(rows[0]), token: await signToken(rows[0].role, rows[0].id) });
 }));
@@ -8043,7 +8093,7 @@ function requireSuperAdmin(req, res, next) {
   next();
 }
 
-registerBuyAdmin(app, { mainSql, asHandler, requireSuperAdmin });
+registerBuyAdmin(app, { mainSql, asHandler, requireSuperAdmin, renderPhoto });
 
 // GET /api/admin/shops - list all shops with subscription status
 app.get('/api/admin/shops', requireSuperAdmin, asHandler(async (req, res) => {

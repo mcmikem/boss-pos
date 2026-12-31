@@ -446,7 +446,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,svg,png,ico,json}'],
           // Buyers' pages are never opened from the till, so tills do not download them.
-          globIgnores: ['registerSW.js', 'market/**', 'buy.html', 'shop.html', 'assets/buy-*', 'assets/shop-*', 'assets/market-*'],
+          globIgnores: ['registerSW.js', 'market/**', 'buy.html', 'shop.html', 'assets/buy-*', 'assets/shop-*', 'assets/market-*', 'assets/share-*'],
           maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           inlineWorkboxRuntime: true,
           skipWaiting: true,
@@ -474,7 +474,9 @@ export default defineConfig(() => {
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^https?:\/\/.*/,
+              // Our own files only. A worker fetching Google's fonts is refused by
+              // connect-src 'self', so installed phones lost every web font.
+              urlPattern: ({ sameOrigin }) => sameOrigin,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'external-cache',

@@ -1,3 +1,5 @@
+import { saveLuganda } from './utils/signupLang';
+import { canVibrate, setSound, setVibrate, signal, signalMessage, soundOn, vibrateOn } from './utils/feedback';
 import { useState, useEffect, Suspense, useRef, useMemo, useCallback } from 'react';
 import BulkFixModal, { type BulkKind } from './components/BulkFixModal';
 import { moveToDay } from './utils/redate';
@@ -22,7 +24,7 @@ import { shopId } from './utils/shopAccount';
 import { enrichProductsWithIcons } from './data/icons';
 import { saveProducts, loadProducts, clearProductsCache } from './utils/cache';
 import { checkoutDraftScopeKey, readCheckoutDraftSync, loadActiveCheckoutDraft, saveActiveCheckoutDraft, clearActiveCheckoutDraft, type CheckoutDraftScope } from './utils/checkoutDraft';
-import { t } from './utils/i18n';
+import { pick, t } from './utils/i18n';
 import { momoFeeFor } from './utils/fees';
 import { supplierWhatsAppUrl } from './utils/suppliers';
 import { UGX_TO_USD_RATE } from './data/constants';
@@ -469,11 +471,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       document.documentElement.classList.toggle('light-theme', theme === 'light');
     } catch {}
   }, [theme]);
-  // Charge beep + vibration after each sale (per device). Read live by
-  // playChargeFeedback in Sales; this state only re-renders the toggle label.
-  const [chargeSound, setChargeSound] = useState<boolean>(() => {
-    try { return localStorage.getItem('boss_pos_charge_sound') !== '0'; } catch { return true; }
-  });
+  // Per device. This state only re-renders the buttons in Settings.
+  const [sound, setSoundState] = useState(soundOn);
+  const [vibrate, setVibrateState] = useState(vibrateOn);
   // Simple till: attendant mode hides discounts, quotes and parking.
   // Per device (manager flips it on the attendant's phone).
   const [simpleTill, setSimpleTill] = useState<boolean>(() => {
@@ -489,13 +489,9 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       return next;
     });
   };
-  const toggleChargeSound = () => {
-    setChargeSound(prev => {
-      const next = !prev;
-      try { localStorage.setItem('boss_pos_charge_sound', next ? '1' : '0'); } catch {}
-      return next;
-    });
-  };
+  // Turning one on plays it, so the owner knows what they chose.
+  const toggleSound = () => { setSound(!sound); setSoundState(!sound); if (!sound) signal('sale'); };
+  const toggleVibrate = () => { setVibrate(!vibrate); setVibrateState(!vibrate); if (!vibrate) signal('good'); };
   // Which screen she was on survives a re-lock. It used to reset to Sell every
   // time, while the half-built SALE survived — so the one thing you can lose by
   // locking the till was where you were, which is the thing that costs nothing
@@ -853,6 +849,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
     setToastMessage(msg);
     setToastType(type);
     setToastAction(action);
+    signalMessage(type);
   };
 
   const refreshOutboxState = useCallback(async () => {
@@ -1680,6 +1677,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
   const [tourVisible, setTourVisible] = useState(false);
   const [tourSession, setTourSession] = useState(0);
   const [welcoming, setWelcoming] = useState(needsWelcome);
+  // The lock screen comes up before the shop's settings are read, so this
+  // phone keeps its own note of the language.
+  useEffect(() => {
+    if (readyRef.current && settings.language) saveLuganda(settings.language === 'luganda');
+  }, [settings.language]);
   const replayTour = () => {
     setTourVisible(true);
     setTourSession(s => s + 1);
@@ -3768,6 +3770,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             onDeleteCategory={handleDeleteCategory}
             onAddExpense={handleAddExpense}
             formatCurrency={formatCurrency} triggerToast={triggerToast}
+            hideCost={staffConfigured && !isManager}
           />
           </Suspense>
           </ErrorBoundary>
@@ -3837,15 +3840,16 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             ownerPhone={settings.ownerPhone || ''}
             closeSummaryAuto={settings.closeSummaryAuto !== false}
             lang={settings.language}
-            onPrintClose={() => printDailyClose(todayLocalKey(), sales, expenses, products)}
+            onPrintClose={() => printDailyClose(todayLocalKey(), sales, expenses, products, staffConfigured && !isManager)}
             onSendClose={() => {
-              const url = supplierWhatsAppUrl(settings.ownerPhone, buildCloseSummary(settings.shopName, closeTotals(todayLocalKey(), sales, expenses, creditPayments, creditEats), activeStaff?.name || staffName || undefined));
+              const url = supplierWhatsAppUrl(settings.ownerPhone, buildCloseSummary(settings.shopName, closeTotals(todayLocalKey(), sales, expenses, creditPayments, creditEats), activeStaff?.name || staffName || undefined, staffConfigured && !isManager));
               if (!url) { triggerToast('Enter a valid owner number first', 'error'); return; }
               window.open(url, '_blank', 'noopener');
             }}
             features={settings.features}
             pastClose={isPastClose(settings)}
             blind={!!settings.blindClose && !isManager}
+            hideCost={staffConfigured && !isManager}
             notifyOwner={settings.closeNotifyOwner !== false}
           />
           </Suspense>
@@ -4349,7 +4353,11 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
       )}
 
       {welcoming && authState === 'ready' && (
-        <Welcome onDone={() => { setWelcoming(false); fetchAllData().catch(() => {}); }} />
+        <Welcome onDone={(added) => {
+          setWelcoming(false);
+          fetchAllData().catch(() => {});
+          if (added) triggerToast(pick(settings.language, 'Your shop is open. Tap an item to sell it.', 'Edduuka lyo liggule. Koona ku kintu okukitunda.'), 'success');
+        }} />
       )}
 
       {tourVisible && (
@@ -4357,6 +4365,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
         // the till keeps selling (the per-tab boundary would nuke the screen).
         <ErrorBoundary key="tour" fallback={<></>}>
           <FirstSaleTour key={tourSession}
+          lang={settings.language}
           onDone={() => setTourVisible(false)}
           onNavigate={(t) => setActiveTab(t)}
           signals={{
@@ -4567,7 +4576,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             {/* Upkeep tools live behind "More settings"; a waiting update still shows. */}
             {(updateAvailable || showAdvancedSettings || (staffConfigured && !isManager)) && (
             <button onClick={handleCheckUpdate} disabled={updatingApp}
-              className="w-full h-10 mb-4 bg-gold-brand/10 border border-gold-brand/30 text-gold-brand rounded-xl text-xs font-black uppercase tracking-wider hover:bg-gold-brand/20 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60">
+              className="w-full h-10 shrink-0 mb-4 bg-gold-brand/10 border border-gold-brand/30 text-gold-brand rounded-xl text-xs font-black uppercase tracking-wider hover:bg-gold-brand/20 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60">
               <RefreshCw className={`w-4 h-4 ${updatingApp ? 'animate-spin' : ''}`} /> {updatingApp ? 'Checking…' : 'Update app to newest version'}
             </button>
             )}
@@ -4858,13 +4867,13 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                   </p>
                 </div>
                 <div className="flex items-center gap-2 mt-1">
-                  <button onClick={() => setSettings(prev => ({ ...prev, closeReminderSound: !prev.closeReminderSound }))}
+                  <button onClick={() => setSettings(prev => ({ ...prev, closeReminderSound: prev.closeReminderSound === false }))}
                     className={`flex-1 h-11 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all active:scale-95 border ${
                       settings.closeReminderSound !== false ? 'bg-gold-brand border-gold-brand text-black' : 'bg-[#0A0A0A] border-white/5 text-zinc-400'
                     }`}>
                     Sound
                   </button>
-                  <button onClick={() => setSettings(prev => ({ ...prev, closeSummaryAuto: prev.closeSummaryAuto !== false }))}
+                  <button onClick={() => setSettings(prev => ({ ...prev, closeSummaryAuto: prev.closeSummaryAuto === false }))}
                     className={`flex-1 h-11 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all active:scale-95 border ${
                       settings.closeSummaryAuto !== false ? 'bg-gold-brand border-gold-brand text-black' : 'bg-[#0A0A0A] border-white/5 text-zinc-400'
                     }`}>
@@ -5534,11 +5543,14 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
                     {bigText ? 'Big text: On' : 'Big text: Off'}
                   </button>
                 </div>
-                <button onClick={toggleChargeSound}
-                  title="Beep + vibration: adding to cart, completing sales, errors"
-                  className={`w-full h-10 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer border ${chargeSound ? 'bg-gold-brand/15 border-gold-brand/50 text-gold-brand' : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-gold-brand/40'}`}>
-                  {chargeSound ? 'Sale feedback: On' : 'Sale feedback: Off'}
-                </button>
+                <div className="flex gap-2">
+                  {([['Sound', sound, toggleSound], ...(canVibrate() ? [['Vibration', vibrate, toggleVibrate]] : [])] as Array<[string, boolean, () => void]>).map(([name, on, toggle]) => (
+                    <button key={name} onClick={toggle} aria-pressed={on}
+                      className={`flex-1 h-11 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer border ${on ? 'bg-gold-brand/15 border-gold-brand/50 text-gold-brand' : 'bg-zinc-900 border-zinc-800 text-zinc-300'}`}>
+                      {name}: {on ? 'On' : 'Off'}
+                    </button>
+                  ))}
+                </div>
                 {isManager && (
                 <button onClick={() => setSettings(prev => ({ ...prev, menuMode: isSimpleNav ? 'full' : 'simple' }))}
                   title="Applies to every phone and computer in this shop. Simple shows Sell, Money and More. Full shows all five tabs."
@@ -5864,7 +5876,7 @@ export default function App() {  const [theme, setTheme] = useState<'light' | 'd
             </>)}
             </div>
             <button onClick={() => { setIsSettingsOpen(false); triggerToast("Settings saved!", "success"); }}
-              className="w-full mt-6 h-11 bg-gold-brand text-black font-black uppercase tracking-widest rounded-2xl text-xs hover:opacity-90 active:scale-98 transition-all font-display">
+              className="w-full mt-6 h-11 shrink-0 bg-gold-brand text-black font-black uppercase tracking-widest rounded-2xl text-xs hover:opacity-90 active:scale-98 transition-all font-display">
               Done
             </button>
             {showAdvancedSettings && (

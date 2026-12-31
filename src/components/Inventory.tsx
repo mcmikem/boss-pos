@@ -40,6 +40,8 @@ interface InventoryProps {
   onDeleteCategory: (name: string) => void | boolean | Promise<void | boolean>;
   formatCurrency: (val: number) => string;
   triggerToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+  /** A seller's phone has no buying prices: show none, and no totals built on them. */
+  hideCost?: boolean;
 }
 
 export default function Inventory({
@@ -59,7 +61,8 @@ export default function Inventory({
   onUpdateCategory,
   onDeleteCategory,
   formatCurrency,
-  triggerToast
+  triggerToast,
+  hideCost = false,
 }: InventoryProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editFileInputRef = useRef<HTMLInputElement>(null);
@@ -847,7 +850,7 @@ export default function Inventory({
         <div className="boss-card p-3 border-l-4 border-l-zinc-500 flex flex-col justify-between">
           <MoneyStat label="Products" value={products.length} />
         </div>
-        <div className="boss-card p-3 border-l-4 border-l-cyan-500 flex flex-col justify-between">
+        {!hideCost && <div className="boss-card p-3 border-l-4 border-l-cyan-500 flex flex-col justify-between">
           <MoneyHero
             label={LABELS.moneyOnShelves}
             value={formatCurrency(stockValue)}
@@ -855,7 +858,7 @@ export default function Inventory({
             tone="white"
             title={formatCurrency(stockValue)}
           />
-        </div>
+        </div>}
         <div className="boss-card p-3 border-l-4 border-l-rose-500 flex flex-col justify-between" id="tour-stock-alert">
           <MoneyStat
             label={LABELS.lowStock}
@@ -892,7 +895,7 @@ export default function Inventory({
       {staleList.length > 0 && (
         <details className="boss-card p-4">
           <summary className="text-xs font-black text-amber-400 uppercase tracking-widest cursor-pointer hover:text-amber-300 touch-target">
-            Clearance list ({staleList.length}) • {formatCurrency(deadCapital)} stuck
+            Clearance list ({staleList.length}){hideCost ? '' : ` • ${formatCurrency(deadCapital)} stuck`}
           </summary>
           <div className="mt-2 space-y-1.5">
             {staleList.slice(0, 20).map(({ product, daysSince }) => (
@@ -903,7 +906,7 @@ export default function Inventory({
                     {daysSince === null ? 'Never sold' : `${daysSince}d no sale`} • {product.stockQty} left • was {formatCurrency(product.price)}
                   </p>
                 </div>
-                <p className="text-xs font-black text-amber-300 shrink-0 tabular-nums">{formatCurrency((product.cost || 0) * Math.max(0, product.stockQty))}</p>
+                {!hideCost && <p className="text-xs font-black text-amber-300 shrink-0 tabular-nums">{formatCurrency((product.cost || 0) * Math.max(0, product.stockQty))}</p>}
                 <button onClick={async () => {
                     const next = Math.max(0, Math.round((product.price * 0.8) / 100) * 100);
                     const loses = next < (product.cost || 0);
@@ -986,7 +989,7 @@ export default function Inventory({
                   <div>
                     <p className="text-[9px] uppercase tracking-widest text-zinc-600 font-black leading-none">Price</p>
                     <p className="text-[13px] font-bold text-zinc-100 font-display tabular-nums">{formatCurrency(product.price)}</p>
-                    {effectiveCost(product) > 0 && (<>
+                    {!hideCost && effectiveCost(product) > 0 && (<>
                     <p className="text-[9px] uppercase tracking-widest text-zinc-600 font-black leading-none mt-1">{product.recipe ? 'Recipe cost' : 'Cost'}</p>
                     <p className="text-[11px] text-zinc-500 font-medium mt-0.5 tabular-nums">{formatCurrency(effectiveCost(product))}</p>
                     </>)}
@@ -1283,11 +1286,11 @@ export default function Inventory({
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div>
+                {!hideCost && <div>
                   <label className="block text-xs text-zinc-400 font-bold uppercase mb-1.5">Cost Price</label>
                   <input type="number" value={newCost} onChange={(e) => setNewCost(e.target.value)}
                     className="w-full bg-zinc-900 border border-zinc-800 text-gold-light rounded-xl h-10 px-3 text-xs focus:border-gold-brand focus:outline-none" />
-                </div>
+                </div>}
                 <div>
                   <label className="block text-xs text-zinc-400 font-bold uppercase mb-1.5">Selling Price</label>
                   <input type="number" value={newPrice} onChange={(e) => setNewPrice(e.target.value)}
@@ -1382,9 +1385,9 @@ export default function Inventory({
                         <input type="number" min="0" value={v.price || ''} placeholder="Price"
                           onChange={(e) => updateNewVariant(v.id, { price: parseFloat(e.target.value) || 0 })}
                           className="w-20 bg-zinc-950 border border-zinc-800 text-gold-brand rounded-lg h-9 px-2 text-xs focus:border-gold-brand focus:outline-none font-bold text-right" />
-                        <input type="number" min="0" value={v.cost ?? ''} placeholder="Cost?"
+                        {!hideCost && <input type="number" min="0" value={v.cost ?? ''} placeholder="Cost?"
                           onChange={(e) => updateNewVariant(v.id, { cost: e.target.value === '' ? undefined : parseFloat(e.target.value) })}
-                          className="w-16 bg-zinc-950 border border-zinc-800 text-zinc-400 rounded-lg h-9 px-2 text-xs focus:border-gold-brand focus:outline-none text-right" />
+                          className="w-16 bg-zinc-950 border border-zinc-800 text-zinc-400 rounded-lg h-9 px-2 text-xs focus:border-gold-brand focus:outline-none text-right" />}
                         <button onClick={() => removeNewVariant(v.id)} className="text-rose-400 hover:text-rose-300 p-1.5 shrink-0">
                           <X className="w-4 h-4" />
                         </button>
@@ -1441,11 +1444,11 @@ export default function Inventory({
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
+              {!hideCost && <div>
                 <label className="block text-xs text-zinc-400 font-bold uppercase mb-1.5">Cost Price</label>
                 <input type="number" value={editCost} onChange={(e) => setEditCost(e.target.value)}
                   className="w-full bg-zinc-900 border border-zinc-800 text-gold-light rounded-xl h-10 px-3 text-xs focus:border-gold-brand focus:outline-none" />
-              </div>
+              </div>}
               <div>
                 <label className="block text-xs text-zinc-400 font-bold uppercase mb-1.5">Selling Price</label>
                 <input type="number" value={editPrice} onChange={(e) => setEditPrice(e.target.value)}
@@ -1496,7 +1499,7 @@ export default function Inventory({
               </div>
             </div>
 
-            {editingProduct && (
+            {!hideCost && editingProduct && (
               <div className="bg-zinc-900/60 rounded-xl p-3 border border-zinc-800/60">
                 <h4 className="text-xs font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1.5 mb-1">
                   <Truck className="w-3.5 h-3.5 text-gold-brand" /> Supplier prices
@@ -1629,9 +1632,9 @@ export default function Inventory({
                       <input type="number" min="0" value={v.price || ''} placeholder="Price"
                         onChange={(e) => updateVariant(v.id, { price: parseFloat(e.target.value) || 0 })}
                         className="w-20 bg-zinc-950 border border-zinc-800 text-gold-brand rounded-lg h-9 px-2 text-xs focus:border-gold-brand focus:outline-none font-bold text-right" />
-                      <input type="number" min="0" value={v.cost ?? ''} placeholder="Cost?"
+                      {!hideCost && <input type="number" min="0" value={v.cost ?? ''} placeholder="Cost?"
                         onChange={(e) => updateVariant(v.id, { cost: e.target.value === '' ? undefined : parseFloat(e.target.value) })}
-                        className="w-16 bg-zinc-950 border border-zinc-800 text-zinc-400 rounded-lg h-9 px-2 text-xs focus:border-gold-brand focus:outline-none text-right" />
+                        className="w-16 bg-zinc-950 border border-zinc-800 text-zinc-400 rounded-lg h-9 px-2 text-xs focus:border-gold-brand focus:outline-none text-right" />}
                       <button onClick={() => removeVariant(v.id)} className="text-rose-400 hover:text-rose-300 p-1.5 shrink-0">
                         <X className="w-4 h-4" />
                       </button>

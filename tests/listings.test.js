@@ -67,3 +67,28 @@ test('nothing is approved until the seller’s number is checked', async () => {
   assert.equal(await decide({ status: 'rejected' }), 200);
   if (before === undefined) delete process.env.BUY_ENABLED; else process.env.BUY_ENABLED = before;
 });
+
+test('the admin can post for a seller only after talking to them', async () => {
+  const before = process.env.BUY_ENABLED;
+  process.env.BUY_ENABLED = '1';
+  const routes = {}, saved = [];
+  const app = { get() {}, post: (p, _guard, h) => { routes[p] = h; } };
+  const mainSql = async (parts, ...values) => { if (parts[0].startsWith('INSERT INTO listings ')) saved.push(values); return []; };
+  registerBuyAdmin(app, { mainSql, asHandler: (h) => h, requireSuperAdmin: null, renderPhoto: async (b) => b });
+  const put = async (body) => {
+    const out = { status: 200 };
+    const res = { status: (s) => { out.status = s; return res; }, json: (b) => { out.body = b; } };
+    await routes['/api/admin/listings']({ params: {}, body }, res);
+    return out;
+  };
+  const item = { ...good, photos: ['data:image/jpeg;base64,aGk='] };
+  assert.equal((await put(item)).status, 400);
+  assert.equal((await put({ ...item, phoneOk: true, photos: [] })).body.field, 'photos');
+  assert.equal(saved.length, 0);
+  const made = await put({ ...item, phoneOk: true });
+  assert.equal(made.status, 201);
+  assert.equal(made.body.phone, '256772123456');
+  assert.ok(saved[0].includes('approved') && saved[0].includes(true));
+  assert.ok(!saved[0].includes(made.body.key), 'only the hash of the key is kept');
+  if (before === undefined) delete process.env.BUY_ENABLED; else process.env.BUY_ENABLED = before;
+});

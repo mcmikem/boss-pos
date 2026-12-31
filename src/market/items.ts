@@ -49,9 +49,10 @@ export function look(items: BuyItem[], { q, cat, kind, sort, area, min, max }: L
   const found = items.filter((item) => (kind === 'all' || item.kind === kind)
     && (!cat || categoryOf(item) === cat)
     && (!area || areaOf(item) === area)
-    && item.price >= min && (!max || item.price <= max)
+    && ((!min && !max) || item.price > 0) && item.price >= min && (!max || item.price <= max)
     && words.every((w) => `${item.name} ${item.details} ${item.place} ${item.seller} ${item.group || ''}`.toLowerCase().includes(w)));
-  if (sort === 'cheap') return [...found].sort((a, b) => a.price - b.price);
+  // Work priced on asking (0) is not the cheapest; it goes last.
+  if (sort === 'cheap') return [...found].sort((a, b) => (a.price || Infinity) - (b.price || Infinity) || 0);
   if (sort === 'dear') return [...found].sort((a, b) => b.price - a.price);
   return found;
 }
@@ -87,12 +88,15 @@ export function posted(iso: string, lang: Lang, now = Date.now()): string {
 }
 
 export const money = (n: number) => `USh ${n.toLocaleString('en-US')}`;
+export const priceText = (n: number, lang: Lang) => (n > 0 ? money(n) : lang === 'lu' ? 'Buuza ebbeeyi' : 'Ask the price');
 export const itemPath = (item: Pick<BuyItem, 'id'>) => `/buy/item/${encodeURIComponent(item.id)}`;
 
 export function askLink(number: string, item: BuyItem, lang: Lang, origin: string): string {
   const where = `${origin}${itemPath(item)}`;
   const text = lang === 'lu'
-    ? `Nkulamusizza ${item.seller}. Ndabye ${item.name} (${money(item.price)}) ku BOSS Buy. Akyaliwo?\n${where}`
-    : `Hello ${item.seller}. I saw your ${item.name} (${money(item.price)}) on BOSS Buy. Is it still there?\n${where}`;
+    ? `Nkulamusizza ${item.seller}. Ndabye ${item.name} (${priceText(item.price, lang)}) ku BOSS Buy. ${item.price > 0 ? 'Akyaliwo?' : 'Ssente mmeka?'}\n${where}`
+    : item.price > 0
+      ? `Hello ${item.seller}. I saw your ${item.name} (${money(item.price)}) on BOSS Buy. Is it still there?\n${where}`
+      : `Hello ${item.seller}. I saw on BOSS Buy that you do ${item.name}. How much is it?\n${where}`;
   return `https://wa.me/${number}?text=${encodeURIComponent(text)}`;
 }
